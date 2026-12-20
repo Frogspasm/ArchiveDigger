@@ -108,6 +108,10 @@
       <label>From<input id="f-from" type="number" placeholder="Any" min="1880" max="2030"></label>
       <label>To<input id="f-to" type="number" placeholder="Any" min="1880" max="2030"></label>
     </div>
+    <div class="row" title="Track length, as minutes (3) or minutes:seconds (2:30). archive.org can't search by length, so each record's track list is checked as it loads: tracks outside the range are hidden, and records with none in range are left out.">
+      <label>Min length<input id="f-len-min" placeholder="Any" inputmode="decimal" autocomplete="off"></label>
+      <label>Max length<input id="f-len-max" placeholder="Any" inputmode="decimal" autocomplete="off"></label>
+    </div>
     <label>Title<input id="f-title" placeholder="e.g. take five" title="Every word must be in the record's title, in any order"></label>
     <label>Artist<input id="f-artist" placeholder="e.g. Bessie Smith" title="Every word must be in the artist / creator name"></label>
     <label>Keywords<input id="f-q" placeholder="e.g. organ, breakbeat, orchestra"></label>

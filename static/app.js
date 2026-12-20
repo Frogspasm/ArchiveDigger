@@ -102,6 +102,17 @@ function criteria() {
 function rowsPerDig() { return parseInt($("#f-rows").value) || 24; }
 function singleMode() { return rowsPerDig() === 1; }
 function visibleCards() { return dig.items.filter(i => !i.el.classList.contains("hidden")); }
+// Length range: once every card's tracks are in, dig another crate if too few records are left
+function topUpLength(gen) {
+  if (!lengthFilter().active || singleMode() || !dig.lastRandom || gen !== dig.gen) return;
+  if (dig.items.some(i => !i.allTracks && !i.trackErr)) return;   // still loading
+  const want = Math.min(6, rowsPerDig()), have = visibleCards().length;
+  if (have < want && (dig.lenBatches || 0) < 6) {
+    dig.lenBatches = (dig.lenBatches || 0) + 1;
+    status(`Only ${have} records with tracks in that length range so far, digging another crate...`);
+    runDig({ random: true, append: true });
+  }
+}
 // one-at-a-time: if the record we got turns out unusable (no audio / wrong type), dig again
 function refillSingle(gen) {
   if (!singleMode() || gen !== dig.gen || dig.refills >= 12) return;
@@ -124,6 +135,33 @@ function applyTypeFilter() {
   for (const e of dig.items) e.el.classList.toggle("hidden", !typeVisible(e.doc));
   updateStatus();
 }
+/* ---- Track length (Min/Max length): "3" = 3 minutes, "2:30" = 2 min 30 s, "1:02:00" = 62 min */
+function parseLen(v) {
+  v = String(v || "").trim();
+  if (!v) return null;
+  if (v.includes(":")) {
+    const p = v.split(":").map(Number);
+    if (p.some(x => !isFinite(x) || x < 0)) return null;
+    return p.reduce((s, x) => s * 60 + x, 0);
+  }
+  const m = parseFloat(v.replace(",", "."));
+  return isFinite(m) && m >= 0 ? m * 60 : null;
+}
+function lengthFilter() {
+  const min = parseLen($("#f-len-min").value), max = parseLen($("#f-len-max").value);
+  return { min, max, active: min != null || max != null };
+}
+/** the tracks of a record within the length range (all of them when no range is set) */
+function inLength(tracks, f = lengthFilter()) {
+  if (!f.active) return tracks;
+  return tracks.filter(t => t.length && (f.min == null || t.length >= f.min) && (f.max == null || t.length <= f.max));
+}
+function applyLength(entry) {
+  const raw = entry.rawTracks || entry.allTracks || [];
+  entry.allTracks = entry.saved ? raw : inLength(raw);
+  entry.lenHidden = !entry.saved && raw.length > 0 && entry.allTracks.length === 0;
+}
+
 function sonicFilter() {
   const f = {
     bpmMin: parseFloat($("#f-bpm-min").value) || null, bpmMax: parseFloat($("#f-bpm-max").value) || null,
@@ -150,7 +188,7 @@ async function runDig({ random = true, append = false, refill = false } = {}) {
   const gen = ++dig.gen;
   if (!append && isNarrow()) setFiltersOpen(false);
   const rows = rowsPerDig();
-  if (!append) { dig.items = []; dig.batches = 0; dig.hidden = 0; dig.skipped = 0; $("#results").innerHTML = ""; }
+  if (!append) { dig.items = []; dig.batches = 0; dig.hidden = 0; dig.skipped = 0; dig.byLength = 0; dig.lenBatches = 0; $("#results").innerHTML = ""; }
   if (!refill) dig.refills = 0;
   // one at a time: "Next record" replaces the shown record unless it's been saved or analysed
   if (append && rows === 1 && !refill) {
@@ -259,7 +297,7 @@ function updateStatus(total) {
   if (total != null) dig.total = total;
   if (dig.total == null) return status("");  // nothing dug yet
   const byType = dig.items.filter(i => !typeVisible(i.doc)).length;
-  let s = `${(dig.total ?? 0).toLocaleString()} records match the criteria. ${singleMode() ? "Picked one at random" + (n - byType > 1 ? ` (${n - byType} on screen)` : "") : "Showing " + (n - byType)}.${dig.hidden ? ` Hid ${dig.hidden} with no playable audio.` : ""}${$("#f-unseen").checked ? ` ${seenIds().size.toLocaleString()} of them seen so far${dig.skipped ? `, ${dig.skipped} skipped` : ""}.` : ""}${byType ? ` Hid ${byType} by file type.` : ""}`;
+  let s = `${(dig.total ?? 0).toLocaleString()} records match the criteria. ${singleMode() ? "Picked one at random" + (n - byType > 1 ? ` (${n - byType} on screen)` : "") : "Showing " + (n - byType)}.${dig.hidden ? ` Hid ${dig.hidden} with no playable audio.` : ""}${$("#f-unseen").checked ? ` ${seenIds().size.toLocaleString()} of them seen so far${dig.skipped ? `, ${dig.skipped} skipped` : ""}.` : ""}${byType ? ` Hid ${byType} by file type.` : ""}${dig.byLength ? ` Left out ${dig.byLength} with no track in the length range.` : ""}`;
   if (f.active) {
     const done = dig.items.filter(i => i.analysis).length;
     const m = dig.items.filter(i => matches(i.analysis, f)).length;
@@ -271,13 +309,15 @@ function updateStatus(total) {
 async function loadTracks(entry, gen) {
   try {
     const it = await trackLimit(() => engine.tracks(entry.doc.id));
-    entry.allTracks = it.tracks;
-    entry.tracks = it.tracks;
+    entry.rawTracks = it.tracks;
+    applyLength(entry);
+    entry.tracks = entry.allTracks;
     if (!entry.saved) pickOneTrack(entry);
   } catch (e) { entry.tracks = []; entry.trackErr = e.message; }
   if (!entry.saved && gen !== dig.gen && !dig.items.includes(entry)) return;
   renderTracks(entry);
   if (entry.saved) return;
+  topUpLength(gen);   // the last record to load decides whether to dig more
   const f = sonicFilter();
   if ((f.active || ($("#f-analyze").checked && engine.caps.analyze)) && entry.tracks.length) analyzeEntry(entry, gen);
 }
@@ -392,9 +432,11 @@ function renderTracks(entry) {
     // no playable audio after all: drop the card
     entry.el.remove();
     dig.items = dig.items.filter(i => i !== entry);
-    dig.hidden = (dig.hidden || 0) + 1;
+    if (entry.lenHidden) dig.byLength = (dig.byLength || 0) + 1;
+    else dig.hidden = (dig.hidden || 0) + 1;
     updateStatus();
     refillSingle(dig.gen);
+    topUpLength(dig.gen);
     return;
   }
   if (!entry.tracks.length) {
@@ -456,7 +498,7 @@ async function pickTrack(entry, track, btn) {
 
 // remember the last Source across reloads (per-browser convenience)
 // remember every search criterion across reloads (per-browser convenience)
-const FILTER_IDS = ["f-unseen", "f-collection", "f-medium", "f-genre", "f-country", "f-from", "f-to", "f-q", "f-title", "f-artist", "f-licensed", "f-mp3", "f-flac", "f-wav", "f-rows",
+const FILTER_IDS = ["f-unseen", "f-collection", "f-medium", "f-genre", "f-country", "f-from", "f-to", "f-len-min", "f-len-max", "f-q", "f-title", "f-artist", "f-licensed", "f-mp3", "f-flac", "f-wav", "f-rows",
   "f-bpm-min", "f-bpm-max", "f-halfdouble", "f-key", "f-mode", "f-analyze", "f-onetrack"];
 function saveCriteria() {
   const v = {};
@@ -484,7 +526,7 @@ $$(".filters input, .filters select").forEach(el => {
 });
 
 $("#btn-clear").onclick = () => {
-  ["#f-genre", "#f-country", "#f-from", "#f-to", "#f-q", "#f-title", "#f-artist", "#f-bpm-min", "#f-bpm-max"].forEach(s => $(s).value = "");
+  ["#f-genre", "#f-country", "#f-from", "#f-to", "#f-len-min", "#f-len-max", "#f-q", "#f-title", "#f-artist", "#f-bpm-min", "#f-bpm-max"].forEach(s => $(s).value = "");
   $("#f-key").value = ""; $("#f-mode").value = ""; $("#f-medium").value = "";
   $("#f-licensed").checked = false; $("#f-analyze").checked = false; $("#f-halfdouble").checked = true;
   Object.values(TYPE_IDS).forEach(id => document.getElementById(id).checked = true);
@@ -1320,3 +1362,16 @@ async function openSoundFile(file) {
   pick.onchange = () => { if (pick.files[0]) openSoundFile(pick.files[0]); pick.value = ""; };
   $$(".open-file").forEach(b => b.onclick = () => pick.click());
 })();
+
+// changing the length range re-checks the cards on screen (records with nothing left drop out)
+["#f-len-min", "#f-len-max"].forEach(sel => $(sel).addEventListener("change", () => {
+  const el = $(sel);
+  if (el.value.trim() && parseLen(el.value) == null) { toast("Length: use minutes (3) or minutes:seconds (2:30)", 5000); return; }
+  for (const e of [...dig.items]) {
+    if (!e.rawTracks) continue;
+    applyLength(e); e.showAll = false;
+    pickOneTrack(e); renderTracks(e);
+  }
+  updateStatus();
+}));
+
