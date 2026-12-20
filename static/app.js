@@ -1399,3 +1399,147 @@ async function openSoundFile(file) {
   updateStatus();
 }));
 
+/* ---- Record mode: record what the computer is playing (screen-share audio: Chrome / Edge on
+   Windows can share the whole system's sound) or a mic / line in, straight to 16-bit WAV, and open
+   it on the Workbench like a dropped file, ready to trim and chop. Nothing leaves the computer. */
+const rec = {
+  MAX_SEC: 20 * 60,
+  stream: null, ctx: null, node: null, chunks: [], frames: 0, peak: 0, clip: false, rate: 48000, timer: 0, busy: false,
+  hint() {
+    const desk = $("#rec-src").value === "desktop";
+    $("#rec-hint").innerHTML = desk
+      ? "Your browser asks what to share: pick <b>Entire screen</b> and tick <b>Also share system audio</b>. " +
+        "Only the sound is kept. Works in Chrome and Edge on Windows. Up to 20 minutes."
+      : "Your browser asks to use the microphone. For a turntable, tape deck or mixer, plug it into your line in " +
+        "and pick that as the input in your sound settings. Up to 20 minutes.";
+  },
+  open() {
+    if (this.busy) return;
+    $("#rec-modal").classList.remove("hidden");
+    this.hint(); this.ui(false);
+    $("#rec-time").textContent = "0:00"; $("#rec-level").style.width = "0"; $("#rec-clip").classList.add("hidden");
+  },
+  ui(on) {
+    $("#rec-go").classList.toggle("hidden", on); $("#rec-stop").classList.toggle("hidden", !on);
+    $("#rec-src").disabled = on; $("#rec-dot").classList.toggle("on", on);
+  },
+  async start() {
+    const raw = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+    let stream;
+    try {
+      if ($("#rec-src").value === "desktop") {
+        if (!navigator.mediaDevices?.getDisplayMedia) throw new Error("This browser can't record desktop audio. Try Chrome or Edge.");
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { ...raw, channelCount: 2 }, systemAudio: "include", windowAudio: "system" });
+        stream.getVideoTracks().forEach(t => t.stop());   // only the sound is kept
+        if (!stream.getAudioTracks().length)
+          throw new Error("No sound was shared. Pick Entire screen and tick \"Also share system audio\".");
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { ...raw, channelCount: 2 } });
+      }
+    } catch (e) {
+      stream?.getTracks().forEach(t => t.stop());
+      if (e.name === "NotAllowedError") return toast("Recording was cancelled", 3000);
+      return toast(e.message || String(e), 7000);
+    }
+    this.stream = stream; this.chunks = []; this.frames = 0; this.peak = 0; this.clip = false; this.busy = true;
+    const ctx = this.ctx = new AudioContext();
+    this.rate = ctx.sampleRate;
+    const code = `class Rec extends AudioWorkletProcessor {
+      constructor() { super(); this.l = new Float32Array(4096); this.r = new Float32Array(4096); this.n = 0; }
+      process(inputs) {
+        const i = inputs[0];
+        if (i && i.length) {
+          const L = i[0], R = i[1] || i[0];
+          for (let k = 0; k < L.length; k++) {
+            this.l[this.n] = L[k]; this.r[this.n] = R[k];
+            if (++this.n === 4096) { this.port.postMessage([this.l, this.r], [this.l.buffer, this.r.buffer]);
+              this.l = new Float32Array(4096); this.r = new Float32Array(4096); this.n = 0; }
+          }
+        }
+        return true;
+      }
+    }
+    registerProcessor("cd-rec", Rec);`;
+    const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    try { await ctx.audioWorklet.addModule(url); } finally { URL.revokeObjectURL(url); }
+    const src = ctx.createMediaStreamSource(stream);
+    const node = this.node = new AudioWorkletNode(ctx, "cd-rec", { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 2, channelCountMode: "explicit" });
+    const mute = ctx.createGain(); mute.gain.value = 0;   // keeps the node running without playing the sound twice
+    src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+    node.port.onmessage = e => this.take(e.data[0], e.data[1]);
+    // the share bar's "Stop sharing" (or unplugging the input) stops the recording too
+    stream.getAudioTracks()[0].onended = () => this.busy && this.stop(true);
+    this.ui(true);
+    const t0 = performance.now();
+    this.timer = setInterval(() => {
+      const sec = this.frames / this.rate;
+      $("#rec-time").textContent = `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, "0")}`;
+      $("#rec-level").style.width = Math.min(100, 100 * Math.max(0, 1 + Math.log10(this.peak + 1e-9) / 3)) + "%";  // -60..0 dB
+      this.peak *= 0.6;
+      if (this.clip) $("#rec-clip").classList.remove("hidden");
+      if (sec >= this.MAX_SEC) { toast("20 minutes is the limit: stopped there", 5000); this.stop(true); }
+    }, 80);
+  },
+  take(L, R) {
+    const n = L.length, pcm = new Int16Array(n * 2);
+    let pk = this.peak;
+    for (let k = 0; k < n; k++) {
+      const a = Math.max(-1, Math.min(1, L[k])), b = Math.max(-1, Math.min(1, R[k]));
+      pk = Math.max(pk, Math.abs(a), Math.abs(b));
+      pcm[2 * k] = a < 0 ? a * 32768 : a * 32767; pcm[2 * k + 1] = b < 0 ? b * 32768 : b * 32767;
+    }
+    if (pk >= 0.999) this.clip = true;
+    this.peak = pk; this.chunks.push(pcm); this.frames += n;
+  },
+  release() {
+    clearInterval(this.timer);
+    this.stream?.getTracks().forEach(t => { t.onended = null; t.stop(); });
+    this.node?.port && (this.node.port.onmessage = null);
+    this.ctx?.close().catch(() => { });
+    this.stream = this.ctx = this.node = null; this.busy = false; this.ui(false);
+  },
+  cancel() { this.release(); this.chunks = []; $("#rec-modal").classList.add("hidden"); },
+  /** the recording as a WAV File, with the silence at either end cut if asked */
+  wav() {
+    let a = 0, b = this.frames;   // frame range kept
+    if ($("#rec-trim").checked) {
+      const TH = 33, pad = Math.round(this.rate * 0.01);   // about -60 dB, 10 ms kept either side
+      const all = this.chunks; let first = -1, last = -1, off = 0;
+      for (const c of all) {
+        for (let k = 0; k < c.length; k++) if (c[k] > TH || c[k] < -TH) { if (first < 0) first = off + (k >> 1); last = off + (k >> 1); }
+        off += c.length >> 1;
+      }
+      if (first < 0) return null;   // nothing but silence
+      a = Math.max(0, first - pad); b = Math.min(this.frames, last + 1 + pad);
+    }
+    const parts = []; let off = 0;
+    for (const c of this.chunks) {
+      const n = c.length >> 1, s = Math.max(a, off), e = Math.min(b, off + n);
+      if (e > s) parts.push(c.subarray((s - off) * 2, (e - off) * 2));
+      off += n;
+    }
+    const bytes = (b - a) * 4, h = new DataView(new ArrayBuffer(44)), str = (o, t) => [...t].forEach((ch, i) => h.setUint8(o + i, ch.charCodeAt(0)));
+    str(0, "RIFF"); h.setUint32(4, 36 + bytes, true); str(8, "WAVE"); str(12, "fmt "); h.setUint32(16, 16, true);
+    h.setUint16(20, 1, true); h.setUint16(22, 2, true); h.setUint32(24, this.rate, true); h.setUint32(28, this.rate * 4, true);
+    h.setUint16(32, 4, true); h.setUint16(34, 16, true); str(36, "data"); h.setUint32(40, bytes, true);
+    const d = new Date(), p = x => String(x).padStart(2, "0");
+    const name = `Recording ${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}.wav`;
+    return new File([h, ...parts], name, { type: "audio/wav" });
+  },
+  async stop() {
+    if (!this.busy) return;
+    this.release();
+    $("#rec-modal").classList.add("hidden");
+    if (this.frames < this.rate * 0.1) { this.chunks = []; return toast("Nothing was recorded", 4000); }
+    const file = this.wav();
+    this.chunks = [];
+    if (!file) return toast("The recording was silent: is the right sound being shared?", 6000);
+    openSoundFile(file);
+  },
+};
+$$(".rec-open").forEach(b => b.onclick = () => rec.open());
+$("#rec-src").onchange = () => rec.hint();
+$("#rec-go").onclick = () => rec.start();
+$("#rec-stop").onclick = () => rec.stop();
+$("#rec-cancel").onclick = () => rec.cancel();
+

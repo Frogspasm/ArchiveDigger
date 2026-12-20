@@ -71,6 +71,31 @@
   </div>
 </div>
 
+<div id="rec-modal" class="modal hidden">
+  <div class="modal-box">
+    <h2>&#9679; Record audio</h2>
+    <label>Record from
+      <select id="rec-src">
+        <option value="desktop">Desktop audio (whatever your computer is playing)</option>
+        <option value="mic">Microphone / line in (default input)</option>
+      </select>
+    </label>
+    <div id="rec-hint" class="muted small" style="margin:8px 0"></div>
+    <label class="check"><input id="rec-trim" type="checkbox" checked> Cut the silence at the start and end</label>
+    <div class="rec-live">
+      <span id="rec-dot" class="rec-dot"></span>
+      <span id="rec-time" class="mono">0:00</span>
+      <div class="rec-meter"><div id="rec-level"></div></div>
+      <span id="rec-clip" class="rec-clip hidden" title="The input hit full scale: turn the source down a little">CLIP</span>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button id="rec-go" class="primary">&#9679; Start recording</button>
+      <button id="rec-stop" class="primary hidden">&#9632; Stop &amp; open on the Workbench</button>
+      <div class="spacer"></div>
+      <button id="rec-cancel">Cancel</button>
+    </div>
+  </div>
+</div>
 
 <main>
 <!-- ============================== DIG ============================== -->
@@ -165,7 +190,8 @@
 
 <!-- ============================== BENCH ============================== -->
 <section id="view-bench" class="view">
-  <div id="bench-empty" class="empty">Pick a record from the Dig tab to start chopping,<br>or drag and drop a sound file here.<br><button class="open-file" style="margin-top:12px">Open a sound file&hellip;</button></div>
+  <div id="bench-empty" class="empty">Pick a record from the Dig tab to start chopping,<br>or drag and drop a sound file here.<br><button class="open-file" style="margin-top:12px">Open a sound file&hellip;</button>
+    <button class="rec-open pc-only" style="margin-top:12px">&#9679; Record audio&hellip;</button></div>
   <div id="bench" class="hidden">
     <div class="bench-head">
       <div>
@@ -175,6 +201,7 @@
       <div class="badges" id="b-badges"></div>
       <div class="spacer"></div>
       <button class="open-file pc-only" title="Or drag and drop a sound file anywhere on the page">Open a sound file&hellip;</button>
+      <button class="rec-open pc-only" title="Record what your computer is playing (or a mic / line in) and chop it here">&#9679; Record&hellip;</button>
       <button id="b-open" class="pc-only" data-cap="openFolder">Open folder</button>
     </div>
 
