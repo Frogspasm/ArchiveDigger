@@ -102,16 +102,21 @@ function criteria() {
 function rowsPerDig() { return parseInt($("#f-rows").value) || 24; }
 function singleMode() { return rowsPerDig() === 1; }
 function visibleCards() { return dig.items.filter(i => !i.el.classList.contains("hidden")); }
-// Length range: once every card's tracks are in, dig another crate if too few records are left
-function topUpLength(gen) {
-  if (!lengthFilter().active || singleMode() || !dig.lastRandom || gen !== dig.gen) return;
+/* Every dig aims for "Results per dig" records with playable audio. Records with no playable audio
+   (or none in the length range) are dropped as their track lists load; once all of them are in, if
+   too few are left, dig again (random) or go on to the next page (search) until the page is full,
+   the search runs out of matches, or 12 extra digs. Extra records fetched along the way wait in
+   dig.spare for the next top-up or "Dig deeper". */
+function topUp(gen) {
+  if (singleMode() || gen !== dig.gen || !dig.target) return;
   if (dig.items.some(i => !i.allTracks && !i.trackErr)) return;   // still loading
-  const want = Math.min(6, rowsPerDig()), have = visibleCards().length;
-  if (have < want && (dig.lenBatches || 0) < 6) {
-    dig.lenBatches = (dig.lenBatches || 0) + 1;
-    status(`Only ${have} records with tracks in that length range so far, digging another crate...`);
-    runDig({ random: true, append: true });
-  }
+  const have = visibleCards().length;
+  if (have >= dig.target) return;
+  const more = dig.spare?.length || dig.lastRandom || dig.page * rowsPerDig() < (dig.total || 0);
+  if (!more || (dig.topups || 0) >= 12) return;
+  dig.topups = (dig.topups || 0) + 1;
+  status(`${have} of ${dig.target} have playable audio so far, ${dig.lastRandom ? "digging another crate" : "searching the next page"}...`);
+  runDig({ random: dig.lastRandom, append: true, topup: true });
 }
 // one-at-a-time: if the record we got turns out unusable (no audio / wrong type), dig again
 function refillSingle(gen) {
@@ -184,12 +189,21 @@ function matches(a, f) {
   return true;
 }
 
-async function runDig({ random = true, append = false, refill = false } = {}) {
+async function runDig({ random = true, append = false, refill = false, topup = false } = {}) {
   const gen = ++dig.gen;
   if (!append && isNarrow()) setFiltersOpen(false);
   const rows = rowsPerDig();
-  if (!append) { dig.items = []; dig.batches = 0; dig.hidden = 0; dig.skipped = 0; dig.byLength = 0; dig.lenBatches = 0; $("#results").innerHTML = ""; }
+  if (!append) { dig.items = []; dig.batches = 0; dig.hidden = 0; dig.skipped = 0; dig.byLength = 0; dig.spare = []; $("#results").innerHTML = ""; }
   if (!refill) dig.refills = 0;
+  // what this dig is aiming for: "Results per dig" more records with playable audio
+  if (!topup && !refill) { dig.topups = 0; dig.target = (append && rows > 1 ? visibleCards().length : 0) + rows; }
+  const need = rows === 1 ? 1 : Math.max(1, dig.target - visibleCards().length);
+  // records already fetched but not shown yet come first (same kind of dig only)
+  if (append && rows > 1 && dig.spare?.length && dig.spareRandom === random) {
+    const take = dig.spare.splice(0, need);
+    showRecords(take, gen, rows);
+    if (take.length >= need) { updateStatus(); return; }
+  }
   // one at a time: "Next record" replaces the shown record unless it's been saved or analysed
   if (append && rows === 1 && !refill) {
     for (const e of [...dig.items]) {
@@ -224,7 +238,22 @@ async function runDig({ random = true, append = false, refill = false } = {}) {
     status(`No results for that combination (${res.total} found).` + (narrow ? " Looking for a specific record? Try Source: All or Any." : ""));
     return;
   }
-  for (const it of res.items) {
+  let fresh = res.items.filter(it => !dig.items.some(x => x.doc.id === it.id));
+  if (rows > 1) {
+    const room = Math.max(0, dig.target - visibleCards().length);
+    dig.spare = fresh.slice(room); dig.spareRandom = random;
+    fresh = fresh.slice(0, room);
+  }
+  showRecords(fresh, gen, rows);
+  if (rows === 1) $(".results-wrap").scrollTop = 0;
+  updateMoreBtn();
+  $("#more-wrap").classList.remove("hidden");
+  updateStatus(res.total);
+  if (rows === 1 && !visibleCards().length) refillSingle(gen);
+  if (!fresh.length) topUp(gen);   // nothing new in this batch: try again
+}
+function showRecords(items, gen, rows) {
+  for (const it of items) {
     if (dig.items.some(x => x.doc.id === it.id)) continue;
     const entry = { doc: it, tracks: null, analysis: null };
     dig.items.push(entry);
@@ -233,11 +262,6 @@ async function runDig({ random = true, append = false, refill = false } = {}) {
     if (rows === 1) $("#results").prepend(entry.el);  // newest record on top
     loadTracks(entry, gen);
   }
-  if (rows === 1) $(".results-wrap").scrollTop = 0;
-  updateMoreBtn();
-  $("#more-wrap").classList.remove("hidden");
-  updateStatus(res.total);
-  if (rows === 1 && !visibleCards().length) refillSingle(gen);
 }
 
 /* ---- "Skip records I've already seen": per search (same criteria), the ids shown so far are kept in
@@ -317,7 +341,7 @@ async function loadTracks(entry, gen) {
   if (!entry.saved && gen !== dig.gen && !dig.items.includes(entry)) return;
   renderTracks(entry);
   if (entry.saved) return;
-  topUpLength(gen);   // the last record to load decides whether to dig more
+  topUp(gen);   // the last record to load decides whether to dig more
   const f = sonicFilter();
   if ((f.active || ($("#f-analyze").checked && engine.caps.analyze)) && entry.tracks.length) analyzeEntry(entry, gen);
 }
@@ -428,15 +452,15 @@ function renderAnalysis(entry) {
 
 function renderTracks(entry) {
   const box = $(".tracks", entry.el);
-  if (!entry.tracks.length && !entry.trackErr && !entry.saved) {
-    // no playable audio after all: drop the card
+  if (!entry.tracks.length && !entry.saved) {
+    // no playable audio after all (or its file list wouldn't load): drop the card
     entry.el.remove();
     dig.items = dig.items.filter(i => i !== entry);
     if (entry.lenHidden) dig.byLength = (dig.byLength || 0) + 1;
     else dig.hidden = (dig.hidden || 0) + 1;
     updateStatus();
     refillSingle(dig.gen);
-    topUpLength(dig.gen);
+    topUp(dig.gen);
     return;
   }
   if (!entry.tracks.length) {
