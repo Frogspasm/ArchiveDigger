@@ -1,0 +1,463 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>CrateDigger</title>
+<meta name="theme-color" content="#1f1b17">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="CrateDigger">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span class="disc"></span>CrateDigger</div>
+  <nav>
+    <button class="tab active" data-view="dig">Dig</button>
+    <button class="tab" data-view="bench" data-cap="workbench">Workbench</button>
+    <button class="tab" data-view="saved">Saved <span id="saved-count" class="muted"></span></button>
+    <button class="tab" data-view="library" data-cap="workbench">Library</button>
+  </nav>
+  <button id="btn-folder" class="hidden" data-only="web" title="Choose a folder on this computer to save exports in">&#128193; <span id="folder-label">Save to&hellip;</span></button>
+  <div class="player" id="player">
+    <button id="pp" class="icon" title="Play/pause preview">&#9654;</button>
+    <div class="ptext"><div id="ptitle">Nothing playing</div><div id="psub" class="muted"></div></div>
+    <input id="pseek" type="range" min="0" max="1000" value="0">
+  </div>
+</header>
+
+<div id="about-modal" class="modal hidden" data-only="web">
+  <div class="modal-box about">
+    <h2>About CrateDigger</h2>
+    <div class="small">
+      <p>CrateDigger digs through old records on the <a href="https://archive.org" target="_blank" rel="noopener">Internet Archive</a>
+      (78s, LPs, tapes, concert recordings) and turns what you find into samples: chops, loops, MPC drum kits, stems and MIDI.</p>
+      <h3>Everything stays on your computer</h3>
+      <p>There's no account and no server of ours. Your browser fetches the records straight from archive.org and does all the
+      work itself: tempo and key, chopping, stems, MIDI. Your Library, Saved list and settings are kept in this browser only.
+      Clearing your browser's site data deletes them. Nothing is tracked.</p>
+      <h3>Rights: please read</h3>
+      <p><b>CrateDigger is an idea generator, nothing more.</b></p>
+      <p>Each card shows the rights label the record has on archive.org. <b>A lot of the records marked Public Domain
+      are not.</b> Uploaders label their own files and often get it wrong, and a recording, its composition and its
+      arrangement can each have owners, so old does not always mean free. <b>CC</b> records come with conditions (some ask for
+      credit, some forbid commercial use). Most records say <b>rights unclear</b>.</p>
+      <p><b>It is your responsibility to make sure the samples you use are truly in the Public Domain or not</b>, above all in
+      music you release. <i>Only Public Domain / CC licensed</i> shows only records with those labels: a label is not proof.</p>
+      <h3>Be kind to archive.org</h3>
+      <p>The Internet Archive is a non-profit library that serves these files for free. CrateDigger keeps its requests small
+      and few. If it's useful to you, please consider <a href="https://archive.org/donate" target="_blank" rel="noopener">donating to the Internet Archive</a>.</p>
+      <h3>Credits</h3>
+      <p class="muted">Recordings: the Internet Archive and its contributors, including the Great 78 Project.
+      Tempo, beats and key: a JavaScript port of methods from <a href="https://librosa.org" target="_blank" rel="noopener">librosa</a> (ISC).
+      MIDI: <a href="https://basicpitch.spotify.com" target="_blank" rel="noopener">Basic Pitch</a> by Spotify (Apache-2.0) on TensorFlow.js.
+      Stems: <a href="https://github.com/facebookresearch/demucs" target="_blank" rel="noopener">HT-Demucs</a> by Meta (MIT), as ONNX by StemSplitio (MIT),
+      run with ONNX Runtime Web (MIT). Licence texts: <a href="vendor/THIRD_PARTY_LICENSES.txt" target="_blank">third-party licences</a>.
+      CrateDigger is not part of or endorsed by the Internet Archive.</p>
+    </div>
+    <div class="row" style="margin-top:14px"><div class="spacer"></div><button id="about-close" class="primary">Close</button></div>
+  </div>
+</div>
+
+<div id="folder-modal" class="modal hidden" data-only="web">
+  <div class="modal-box">
+    <h2>&#128193; Where to save files</h2>
+    <div id="folder-body" class="small"></div>
+    <div class="row" style="margin-top:14px"><button id="folder-forget" class="hidden">Stop using this folder</button><div class="spacer"></div><button id="folder-choose" class="primary">Choose folder&hellip;</button><button id="folder-close">Close</button></div>
+  </div>
+</div>
+
+
+<main>
+<!-- ============================== DIG ============================== -->
+<section id="view-dig" class="view active">
+  <button id="filters-toggle" class="mobile-only">&#9776; Criteria <span id="filters-sum" class="muted small"></span></button>
+  <aside class="filters">
+    <h3>Source</h3>
+    <select id="f-collection">
+      <option value="78s">78s &amp; singles (Great 78 Project)</option>
+      <option value="georgeblood">George Blood 78s</option>
+      <option value="georgeblood_pd">George Blood 78s, 1922 and earlier</option>
+      <option value="unlocked">Unlocked Recordings (LPs, lossless)</option>
+      <option value="lps">LPs / albums</option>
+      <option value="etree">Live Music Archive (etree concerts)</option>
+      <option value="all">All music collections</option>
+      <option value="any">Any audio on archive.org</option>
+    </select>
+
+    <h3>Criteria</h3>
+    <label title="The physical record or tape it came from. archive.org tags this loosely, so pick Source: All or Any for the most results (45s and cylinders are rare).">Medium<select id="f-medium">
+      <option value="">any</option>
+      <option value="78">78 rpm</option>
+      <option value="lp">LP / album</option>
+      <option value="45">45 / 7-inch single</option>
+      <option value="vinyl">Vinyl (any size)</option>
+      <option value="cylinder">Wax cylinder</option>
+      <option value="cassette">Cassette</option>
+      <option value="reel">Reel-to-reel tape</option>
+      <option value="cd">CD</option>
+      <option value="live">Live concert tape</option>
+    </select></label>
+    <label title="One genre, or several separated by commas (jazz, blues, gospel). A record matching any of them counts.">Genres<input id="f-genre" list="genres" placeholder="any, or several: jazz, blues" autocomplete="off"></label>
+    <label>Country / region<input id="f-country" list="countries" placeholder="any" autocomplete="off"></label>
+    <div class="row">
+      <label>From<input id="f-from" type="number" placeholder="Any" min="1880" max="2030"></label>
+      <label>To<input id="f-to" type="number" placeholder="Any" min="1880" max="2030"></label>
+    </div>
+    <label>Title<input id="f-title" placeholder="e.g. take five" title="Every word must be in the record's title, in any order"></label>
+    <label>Artist<input id="f-artist" placeholder="e.g. Bessie Smith" title="Every word must be in the artist / creator name"></label>
+    <label>Keywords<input id="f-q" placeholder="e.g. organ, breakbeat, orchestra"></label>
+    <label class="check"><input id="f-licensed" type="checkbox"> Only Public Domain / CC licensed</label>
+    <div class="ftypes" title="An item's file type is its best source file. Lossless items (FLAC, WAV) also come with an MP3 preview, so MP3 here means MP3 only. Unticking a type hides those results straight away and leaves them out of the next dig.">
+      <span class="small muted">File types</span>
+      <label class="check"><input id="f-mp3" type="checkbox" checked> MP3</label>
+      <label class="check"><input id="f-flac" type="checkbox" checked> FLAC</label>
+      <label class="check"><input id="f-wav" type="checkbox" checked> WAV/AIFF</label>
+    </div>
+
+    <div data-cap="analyze">
+    <h3>Tempo &amp; key <span class="muted small">(analysed after fetch)</span></h3>
+    <div class="row">
+      <label>BPM min<input id="f-bpm-min" type="number" placeholder="any"></label>
+      <label>BPM max<input id="f-bpm-max" type="number" placeholder="any"></label>
+    </div>
+    <label class="check"><input id="f-halfdouble" type="checkbox" checked> Match half / double time</label>
+    <div class="row">
+      <label>Key<select id="f-key"><option value="">any</option></select></label>
+      <label>Mode<select id="f-mode"><option value="">any</option><option value="maj">major</option><option value="min">minor</option></select></label>
+    </div>
+    <label class="check"><input id="f-analyze" type="checkbox"> Analyse every result</label>
+    </div>
+
+    <label>Results per dig<select id="f-rows">
+      <option value="1">1 - one random record at a time</option>
+      <option value="6">6</option>
+      <option value="12">12</option>
+      <option value="24" selected>24</option>
+    </select></label>
+    <label class="check" title="Keeps a list (in this browser) of the records each search has shown you and leaves them out of later digs with the same criteria. When you've seen every match, it says so and starts over."><input id="f-unseen" type="checkbox"> Skip records I've already seen</label>
+    <label class="check" title="Albums and LPs can hold 20+ tracks. Tick this to show just one track from each record, picked at random. The dice on a card picks another; 'all' shows the full listing."><input id="f-onetrack" type="checkbox"> One random track per record</label>
+
+    <div class="actions">
+      <button id="btn-random" class="primary big">&#127922; Random dig</button>
+      <button id="btn-search">Search</button>
+      <button id="btn-surprise" title="Randomise all criteria">Surprise me</button>
+      <button id="btn-clear" title="Reset every criterion except Source">Clear criteria</button>
+    </div>
+    <p id="dig-status" class="muted small"></p>
+    <p class="credit small muted" data-only="web">Music from the <a href="https://archive.org" target="_blank" rel="noopener">Internet Archive</a>.
+      <a href="#" id="about-link">About &amp; rights</a></p>
+  </aside>
+
+  <div class="results-wrap">
+    <div id="results" class="results"></div>
+    <div id="more-wrap" class="center hidden"><button id="btn-more">Dig deeper</button></div>
+  </div>
+</section>
+
+<!-- ============================== BENCH ============================== -->
+<section id="view-bench" class="view">
+  <div id="bench-empty" class="empty">Pick a record from the Dig tab to start chopping,<br>or drag and drop a sound file here.<br><button class="open-file" style="margin-top:12px">Open a sound file&hellip;</button></div>
+  <div id="bench" class="hidden">
+    <div class="bench-head">
+      <div>
+        <h2 id="b-title"></h2>
+        <div id="b-sub" class="muted"></div>
+      </div>
+      <div class="badges" id="b-badges"></div>
+      <div class="spacer"></div>
+      <button class="open-file pc-only" title="Or drag and drop a sound file anywhere on the page">Open a sound file&hellip;</button>
+      <button id="b-open" class="pc-only" data-cap="openFolder">Open folder</button>
+    </div>
+
+    <div class="wave-wrap">
+      <canvas id="wave"></canvas>
+      <input id="t-pan" class="pan" type="range" min="0" max="1000" value="0" disabled title="Scroll the zoomed view">
+      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Drag marker or region edge: move &middot; Space: play/stop &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
+    </div>
+    <div class="transport">
+      <button id="t-play" class="primary">&#9654; Play</button>
+      <button id="t-loop">Loop region</button>
+      <span id="t-pos" class="mono">0:00.00</span>
+      <span id="t-region" class="mono muted"></span>
+      <button id="t-clear">Clear region</button>
+      <label class="check inline"><input type="checkbox" id="t-tapchop"> Tap adds chop</label>
+      <div class="spacer"></div>
+      <button id="t-zoomreg" title="Zoom the waveform to the selected region">&#128269; Zoom to region</button>
+      <button id="t-zoomall" title="Show the whole track">Show all</button>
+      <label class="inline">Zoom<input id="t-zoom" type="range" min="0" max="1200" value="0"></label>
+    </div>
+
+    <div class="panels">
+      <div class="panel">
+        <h3>Chop</h3>
+        <div class="row">
+          <label>Mode<select id="c-mode">
+            <option value="transients">Transients</option>
+            <option value="beats">Beat grid</option>
+            <option value="equal">Equal slices</option>
+          </select></label>
+          <label id="c-sens-l">Sensitivity<input id="c-sens" type="range" min="0" max="1" step="0.05" value="0.5"></label>
+          <label id="c-bps-l" class="hidden">Beats/slice<input id="c-bps" type="number" value="1" min="1" max="32"></label>
+          <label>Slices<input id="c-count" type="number" value="16" min="1" max="128"></label>
+        </div>
+        <p class="muted small">Uses the selected region if there is one.</p>
+        <div class="row">
+          <button id="c-detect">Detect</button>
+          <button id="c-clear">Clear chops</button>
+          <label class="check"><input id="c-norm" type="checkbox"> Normalise</label>
+        </div>
+        <div class="row">
+          <button id="c-export" class="primary">Export chops (WAV + zip)</button>
+          <button id="c-loop">Export region as loop</button>
+          <button id="c-send-sel" data-cap="sendToMpc" title="Copy the selected region to the MPC's Samples folder">&#8680; Send Selection to MPC</button>
+          <button id="c-send-all" data-cap="sendToMpc" title="Copy the whole file to the MPC's Samples folder">&#8680; Send all to MPC</button>
+          <button id="c-send-mp3" data-cap="sendToMpc" title="Copy the record as an MP3 to the MPC's Samples folder: its own MP3 if it came as one, otherwise a 320k MP3 made from the WAV">&#8680; Send MP3 to MPC</button>
+        </div>
+        <div class="row">
+          <label>MPC program name<input id="c-mpcname" maxlength="16" placeholder="from track title"></label>
+          <label class="check"><input id="c-choke" type="checkbox" checked> Choke (mute group)</label>
+        </div>
+        <div class="row">
+          <button id="c-mpc" class="primary">Export MPC drum kit (.xpm)</button>
+          <button id="c-send-kit" data-cap="sendToMpc" title="Build the kit from the chops on screen and copy it to the MPC's CrateDiggerKits folder">&#8680; Send Kit to MPC</button>
+        </div>
+        <div id="pads" class="pads"></div>
+        <div id="c-out" class="out"></div>
+        <div id="sent-out" class="out sent-out" data-cap="sendToMpc"></div>
+      </div>
+
+      <div class="panel" data-cap="stems">
+        <h3>Stems</h3>
+        <div class="row">
+          <label>Model<select id="s-model">
+            <option value="htdemucs">4 stems (htdemucs)</option>
+            <option value="htdemucs_ft">4 stems, fine-tuned (slower, cleaner)</option>
+            <option value="htdemucs_6s">6 stems (+guitar, piano)</option>
+          </select></label>
+        </div>
+        <label class="check"><input id="s-region" type="checkbox" checked> Selected region only (faster)</label>
+        <label class="check" title="Bring each stem up to full level on its own (quiet bass comes up as loud as the drums). Near-silent stems are left alone."><input id="s-norm" type="checkbox"> Normalise each stem</label>
+        <p class="gpu-note small" data-only="web">&#9888; <b>Stem splitting needs a good graphics card.</b> It runs on this computer's GPU (WebGPU, in Chrome or Edge). On a computer without a strong GPU, or on a phone, it can take a very long time or fail. <span id="gpu-check"></span></p>
+          <p id="s-model-note" class="muted small" data-only="web"></p>
+        <button id="s-run" class="primary">Split stems</button>
+        <div id="s-job" class="job"></div>
+        <div id="s-out" class="out"></div>
+      </div>
+
+      <div class="panel" data-cap="midi">
+        <h3>MIDI</h3>
+        <label>Source<select id="m-source"><option value="mix">Full mix</option></select></label>
+        <label class="check"><input id="m-region" type="checkbox" checked> Selected region only (mix)</label>
+        <div class="row">
+          <label>Onset<input id="m-onset" type="range" min="0.1" max="0.9" step="0.05" value="0.5"></label>
+          <label>Frame<input id="m-frame" type="range" min="0.1" max="0.9" step="0.05" value="0.3"></label>
+        </div>
+        <label>Min note (ms)<input id="m-min" type="number" value="80" min="10" max="1000"></label>
+        <label class="check"><input id="m-bpm" type="checkbox" checked> Write detected BPM to file</label>
+        <button id="m-run" class="primary">Export MIDI</button>
+        <div id="m-job" class="job"></div>
+        <div id="m-out" class="out"></div>
+        <p class="muted small">Tip: transcribe the bass or "other" stem rather than the full mix for cleaner MIDI.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== SAVED ============================== -->
+<section id="view-saved" class="view">
+  <div class="saved-head">
+    <input id="saved-filter" placeholder="Filter saved records (title, artist, genre, note...)">
+  </div>
+  <div id="saved-list" class="results"></div>
+</section>
+
+<!-- ============================== LIBRARY ============================== -->
+<section id="view-library" class="view">
+  <div id="library" class="library"></div>
+</section>
+</main>
+
+<div id="toast" class="toast hidden"></div>
+
+<datalist id="genres">
+  <option value="jazz" label="Jazz · 61k" data-n="61024"></option>
+  <option value="dixieland" label="Jazz · 368" data-n="368"></option>
+  <option value="ragtime" label="Jazz · 1.1k" data-n="1150"></option>
+  <option value="boogie woogie" label="Jazz · 44" data-n="44"></option>
+  <option value="swing" label="Jazz · 2.1k" data-n="2112"></option>
+  <option value="big band" label="Jazz · 2.7k" data-n="2663"></option>
+  <option value="bebop" label="Jazz · 56" data-n="56"></option>
+  <option value="cool jazz" label="Jazz · 154" data-n="154"></option>
+  <option value="hard bop" label="Jazz · 37" data-n="37"></option>
+  <option value="free jazz" label="Jazz · 109" data-n="109"></option>
+  <option value="jazz fusion" label="Jazz · 245" data-n="245"></option>
+  <option value="vocal jazz" label="Jazz · 27" data-n="27"></option>
+  <option value="latin jazz" label="Jazz · 82" data-n="82"></option>
+  <option value="acid jazz" label="Jazz · 52" data-n="52"></option>
+  <option value="gypsy jazz" label="Jazz · 32" data-n="32"></option>
+  <option value="blues" label="Blues & R&B · 8.5k" data-n="8468"></option>
+  <option value="delta blues" label="Blues & R&B · 25" data-n="25"></option>
+  <option value="country blues" label="Blues & R&B · 32" data-n="32"></option>
+  <option value="doo wop" label="Blues & R&B · 131" data-n="131"></option>
+  <option value="soul" label="Blues & R&B · 2.3k" data-n="2293"></option>
+  <option value="funk" label="Blues & R&B · 14k" data-n="13773"></option>
+  <option value="disco" label="Blues & R&B · 3.1k" data-n="3059"></option>
+  <option value="gospel" label="Blues & R&B · 1.5k" data-n="1459"></option>
+  <option value="rock and roll" label="Rock · 735" data-n="735"></option>
+  <option value="rockabilly" label="Rock · 226" data-n="226"></option>
+  <option value="rock" label="Rock · 19k" data-n="18694"></option>
+  <option value="surf" label="Rock · 299" data-n="299"></option>
+  <option value="garage rock" label="Rock · 159" data-n="159"></option>
+  <option value="psychedelic" label="Rock · 4.2k" data-n="4161"></option>
+  <option value="progressive rock" label="Rock · 350" data-n="350"></option>
+  <option value="hard rock" label="Rock · 187" data-n="187"></option>
+  <option value="punk" label="Rock · 2.5k" data-n="2519"></option>
+  <option value="new wave" label="Rock · 674" data-n="674"></option>
+  <option value="post-punk" label="Rock · 298" data-n="298"></option>
+  <option value="metal" label="Rock · 1.4k" data-n="1388"></option>
+  <option value="grunge" label="Rock · 258" data-n="258"></option>
+  <option value="indie rock" label="Rock · 510" data-n="510"></option>
+  <option value="alternative" label="Rock · 6.1k" data-n="6143"></option>
+  <option value="jam band" label="Rock · 4.0k" data-n="4012"></option>
+  <option value="shoegaze" label="Rock · 739" data-n="739"></option>
+  <option value="stoner rock" label="Rock · 65" data-n="65"></option>
+  <option value="country" label="Country & folk · 8.9k" data-n="8927"></option>
+  <option value="western swing" label="Country & folk · 117" data-n="117"></option>
+  <option value="honky tonk" label="Country & folk · 158" data-n="158"></option>
+  <option value="bluegrass" label="Country & folk · 6.6k" data-n="6598"></option>
+  <option value="old-time" label="Country & folk · 527" data-n="527"></option>
+  <option value="hillbilly" label="Country & folk · 1.3k" data-n="1300"></option>
+  <option value="folk" label="Country & folk · 12k" data-n="11615"></option>
+  <option value="americana" label="Country & folk · 2.6k" data-n="2554"></option>
+  <option value="cajun" label="Country & folk · 186" data-n="186"></option>
+  <option value="zydeco" label="Country & folk · 64" data-n="64"></option>
+  <option value="appalachian" label="Country & folk · 148" data-n="148"></option>
+  <option value="singer-songwriter" label="Country & folk · 621" data-n="621"></option>
+  <option value="latin" label="Latin & Caribbean · 3.5k" data-n="3510"></option>
+  <option value="salsa" label="Latin & Caribbean · 34" data-n="34"></option>
+  <option value="mambo" label="Latin & Caribbean · 293" data-n="293"></option>
+  <option value="cha cha" label="Latin & Caribbean · 103" data-n="103"></option>
+  <option value="rumba" label="Latin & Caribbean · 501" data-n="501"></option>
+  <option value="bolero" label="Latin & Caribbean · 628" data-n="628"></option>
+  <option value="tango" label="Latin & Caribbean · 2.0k" data-n="1951"></option>
+  <option value="samba" label="Latin & Caribbean · 523" data-n="523"></option>
+  <option value="bossa nova" label="Latin & Caribbean · 84" data-n="84"></option>
+  <option value="cumbia" label="Latin & Caribbean · 21" data-n="21"></option>
+  <option value="merengue" label="Latin & Caribbean · 87" data-n="87"></option>
+  <option value="mariachi" label="Latin & Caribbean · 22" data-n="22"></option>
+  <option value="ranchera" label="Latin & Caribbean · 103" data-n="103"></option>
+  <option value="corrido" label="Latin & Caribbean · 45" data-n="45"></option>
+  <option value="calypso" label="Latin & Caribbean · 251" data-n="251"></option>
+  <option value="ska" label="Latin & Caribbean · 93" data-n="93"></option>
+  <option value="reggae" label="Latin & Caribbean · 1.2k" data-n="1234"></option>
+  <option value="dub" label="Latin & Caribbean · 764" data-n="764"></option>
+  <option value="afrobeat" label="World · 157" data-n="157"></option>
+  <option value="arabic" label="World · 35" data-n="35"></option>
+  <option value="klezmer" label="World · 35" data-n="35"></option>
+  <option value="flamenco" label="World · 109" data-n="109"></option>
+  <option value="fado" label="World · 24" data-n="24"></option>
+  <option value="polka" label="World · 5.8k" data-n="5771"></option>
+  <option value="waltz" label="World · 8.1k" data-n="8056"></option>
+  <option value="hawaiian" label="World · 1.7k" data-n="1701"></option>
+  <option value="celtic" label="World · 359" data-n="359"></option>
+  <option value="irish" label="World · 481" data-n="481"></option>
+  <option value="scottish" label="World · 321" data-n="321"></option>
+  <option value="indian classical" label="World · 47" data-n="47"></option>
+  <option value="bollywood" label="World · 183" data-n="183"></option>
+  <option value="qawwali" label="World · 227" data-n="227"></option>
+  <option value="gamelan" label="World · 46" data-n="46"></option>
+  <option value="chanson" label="World · 269" data-n="269"></option>
+  <option value="schlager" label="World · 128" data-n="128"></option>
+  <option value="gypsy" label="World · 284" data-n="284"></option>
+  <option value="persian" label="World · 26" data-n="26"></option>
+  <option value="turkish" label="World · 107" data-n="107"></option>
+  <option value="yiddish" label="World · 23" data-n="23"></option>
+  <option value="native american" label="World · 31" data-n="31"></option>
+  <option value="classical" label="Classical · 23k" data-n="23134"></option>
+  <option value="baroque" label="Classical · 2.3k" data-n="2336"></option>
+  <option value="opera" label="Classical · 12k" data-n="12483"></option>
+  <option value="operetta" label="Classical · 1.5k" data-n="1516"></option>
+  <option value="symphony" label="Classical · 254" data-n="254"></option>
+  <option value="concerto" label="Classical · 209" data-n="209"></option>
+  <option value="chamber music" label="Classical · 364" data-n="364"></option>
+  <option value="string quartet" label="Classical · 130" data-n="130"></option>
+  <option value="piano" label="Classical · 1.4k" data-n="1439"></option>
+  <option value="organ" label="Classical · 756" data-n="756"></option>
+  <option value="choral" label="Classical · 1.7k" data-n="1675"></option>
+  <option value="lieder" label="Classical · 145" data-n="145"></option>
+  <option value="march" label="Classical · 2.8k" data-n="2802"></option>
+  <option value="brass band" label="Classical · 171" data-n="171"></option>
+  <option value="military band" label="Classical · 29" data-n="29"></option>
+  <option value="minimalism" label="Classical · 161" data-n="161"></option>
+  <option value="pop" label="Pop & vintage · 8.2k" data-n="8208"></option>
+  <option value="vaudeville" label="Pop & vintage · 103" data-n="103"></option>
+  <option value="music hall" label="Pop & vintage · 1.2k" data-n="1169"></option>
+  <option value="musicals" label="Pop & vintage · 34" data-n="34"></option>
+  <option value="dance band" label="Pop & vintage · 70" data-n="70"></option>
+  <option value="foxtrot" label="Pop & vintage · 265" data-n="265"></option>
+  <option value="ballroom" label="Pop & vintage · 508" data-n="508"></option>
+  <option value="novelty" label="Pop & vintage · 1.7k" data-n="1718"></option>
+  <option value="comedy" label="Pop & vintage · 2.7k" data-n="2681"></option>
+  <option value="easy listening" label="Pop & vintage · 1.1k" data-n="1145"></option>
+  <option value="lounge" label="Pop & vintage · 1.3k" data-n="1311"></option>
+  <option value="space age" label="Pop & vintage · 118" data-n="118"></option>
+  <option value="yodeling" label="Pop & vintage · 263" data-n="263"></option>
+  <option value="barbershop" label="Pop & vintage · 25" data-n="25"></option>
+  <option value="christmas" label="Pop & vintage · 1.9k" data-n="1938"></option>
+  <option value="religious" label="Pop & vintage · 3.7k" data-n="3654"></option>
+  <option value="electronic" label="Electronic & beats · 31k" data-n="31154"></option>
+  <option value="ambient" label="Electronic & beats · 18k" data-n="17962"></option>
+  <option value="experimental" label="Electronic & beats · 27k" data-n="26576"></option>
+  <option value="noise" label="Electronic & beats · 4.7k" data-n="4717"></option>
+  <option value="industrial" label="Electronic & beats · 1.2k" data-n="1164"></option>
+  <option value="synthpop" label="Electronic & beats · 822" data-n="822"></option>
+  <option value="techno" label="Electronic & beats · 1.5k" data-n="1514"></option>
+  <option value="house" label="Electronic & beats · 5.7k" data-n="5680"></option>
+  <option value="drum and bass" label="Electronic & beats · 263" data-n="263"></option>
+  <option value="breakbeat" label="Electronic & beats · 431" data-n="431"></option>
+  <option value="hip hop" label="Electronic & beats · 6.9k" data-n="6897"></option>
+  <option value="trip hop" label="Electronic & beats · 760" data-n="760"></option>
+  <option value="downtempo" label="Electronic & beats · 2.3k" data-n="2325"></option>
+  <option value="idm" label="Electronic & beats · 1.8k" data-n="1779"></option>
+  <option value="chiptune" label="Electronic & beats · 699" data-n="699"></option>
+  <option value="electro" label="Electronic & beats · 1.4k" data-n="1379"></option>
+  <option value="instrumental" label="Instrumental · 22k" data-n="21514"></option>
+  <option value="accordion" label="Instrumental · 336" data-n="336"></option>
+  <option value="harmonica" label="Instrumental · 198" data-n="198"></option>
+  <option value="banjo" label="Instrumental · 544" data-n="544"></option>
+  <option value="steel guitar" label="Instrumental · 45" data-n="45"></option>
+  <option value="ukulele" label="Instrumental · 59" data-n="59"></option>
+  <option value="saxophone" label="Instrumental · 160" data-n="160"></option>
+  <option value="guitar" label="Instrumental · 1.4k" data-n="1388"></option>
+  <option value="xylophone" label="Instrumental · 30" data-n="30"></option>
+  <option value="whistling" label="Instrumental · 185" data-n="185"></option>
+  <option value="harp" label="Instrumental · 86" data-n="86"></option>
+  <option value="soundtrack" label="Other · 2.5k" data-n="2468"></option>
+  <option value="library music" label="Other · 2.7k" data-n="2696"></option>
+  <option value="film music" label="Other · 23" data-n="23"></option>
+  <option value="children" label="Other · 2.5k" data-n="2529"></option>
+  <option value="spoken word" label="Other · 1.9k" data-n="1925"></option>
+  <option value="poetry" label="Other · 944" data-n="944"></option>
+  <option value="sound effects" label="Other · 1.4k" data-n="1399"></option>
+  <option value="field recordings" label="Other · 748" data-n="748"></option>
+  <option value="radio" label="Other · 2.2k" data-n="2165"></option>
+</datalist>
+<datalist id="countries">
+  <option>Brazil</option><option>Cuba</option><option>Mexico</option><option>Argentina</option>
+  <option>Jamaica</option><option>Trinidad</option><option>India</option><option>Japan</option>
+  <option>Greece</option><option>Turkey</option><option>Egypt</option><option>Ethiopia</option>
+  <option>Nigeria</option><option>Ghana</option><option>South Africa</option><option>France</option>
+  <option>Germany</option><option>Italy</option><option>Spain</option><option>Portugal</option>
+  <option>Ireland</option><option>Poland</option><option>Russia</option><option>Ukraine</option>
+  <option>China</option><option>Indonesia</option><option>Philippines</option><option>Hawaii</option>
+</datalist>
+
+<script src="/static/engine.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

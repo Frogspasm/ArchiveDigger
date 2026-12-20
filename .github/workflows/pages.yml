@@ -1,0 +1,55 @@
+# Builds ArchiveDigger and publishes it on GitHub Pages.
+# The stem models are made here (downloaded from Hugging Face and converted), not stored in git,
+# and cached between runs.
+name: Deploy ArchiveDigger
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Stem models (cached)
+        id: models
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: stem-models-${{ hashFiles('tools/make_stem_model.py') }}
+      - name: Make the stem models
+        if: steps.models.outputs.cache-hit != 'true'
+        run: |
+          pip install onnx numpy
+          python tools/make_stem_model.py
+          rm -rf models/src
+      - name: Build the site
+        run: python tools/build_web.py
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
