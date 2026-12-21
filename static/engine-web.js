@@ -1004,7 +1004,7 @@ async function analyzeTrack(id, file) {
   return res;
 }
 
-const mpcName = (s, n = 16) => (String(s).replace(/[^A-Za-z0-9 _-]+/g, "").trim().replace(/ /g, "_").slice(0, n) || "Chops").replace(/[_-]+$/, "");
+const mpcName = (s, n = 24) => (String(s).replace(/[^A-Za-z0-9 _-]+/g, "").trim().replace(/ /g, "_").slice(0, n) || "Chops").replace(/[_-]+$/, "");
 const fl = x => x.toFixed(6);
 /** the same .xpm the desktop's mpc.py writes, byte for byte */
 function buildXpm(name, samples, choke = true, oneShot = true) {
@@ -1070,7 +1070,7 @@ async function exportKit(pid, { name = "", choke = true }) {
   const src = await sourceData(pid);
   const { files } = cutChops(src, meta, meta.chop_points, meta.chop_end, meta.chop_normalize);
   const prog = mpcName(name || meta.track || meta.title);
-  const samples = files.slice(0, 128).map((f, i) => ({ name: `${prog.slice(0, 12)}_${String(i + 1).padStart(2, "0")}.wav`, data: f.wav }));
+  const samples = files.slice(0, 128).map((f, i) => ({ name: `${prog.slice(0, 20)}_${String(i + 1).padStart(2, "0")}.wav`, data: f.wav }));
   const xpm = `${prog}.xpm`;
   const kitFiles = [...samples, { name: xpm, data: new TextEncoder().encode(buildXpm(prog, samples.map(s => s.name), choke)) }]
     .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
