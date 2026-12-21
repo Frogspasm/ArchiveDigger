@@ -608,6 +608,7 @@ const bench = {
       <span class="badge">${fmtT(meta.duration)}</span>
       ${meta.local ? `<span class="badge">your file</span>` : meta.license ? `<span class="badge lic">${esc(meta.license)}</span>` : `<span class="badge nolic">rights unclear</span>`}`;
     this.ctx ||= new AudioContext();
+    $("#t-undo").classList.toggle("hidden", !meta.undo);
     const ab = await engine.audio(pid);
     this.buf = await this.ctx.decodeAudioData(ab);
     this.renderOutputs();
@@ -935,6 +936,8 @@ window.addEventListener("resize", () => bench.resize());
 window.addEventListener("keydown", e => {
   if (!$("#view-bench").classList.contains("active") || ["INPUT", "SELECT"].includes(e.target.tagName)) return;
   if (e.code === "Space") { e.preventDefault(); bench.playing ? bench.stop() : bench.play(bench.region?.[0] ?? bench.playhead, bench.region?.[1]); return; }
+  if ((e.key === "Delete" || e.key === "Backspace") && bench.region) { e.preventDefault(); editAudio("delete"); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && bench.meta?.undo) { e.preventDefault(); undoEdit(); return; }
   const i = "1234qwerasdfzxcv".indexOf(e.key.toLowerCase());
   if (i >= 0 && !e.repeat) bench.playPad(i);
 });
@@ -942,6 +945,41 @@ window.addEventListener("keydown", e => {
 $("#t-play").onclick = () => bench.playing ? bench.stop() : bench.play(bench.region?.[0] ?? bench.playhead, bench.region?.[1]);
 $("#t-loop").onclick = () => bench.region ? bench.play(bench.region[0], bench.region[1], true) : toast("Drag on the waveform to select a region first");
 $("#t-clear").onclick = () => { bench.region = null; bench.draw(); };
+
+/* ---- Delete or crop the selected part of the loaded audio (one-step Undo). The view stays where it was. */
+let editing = false;
+async function reopenBench(meta, view) {
+  await bench.open(meta.id);
+  if (view) bench.setView(Math.max(0, Math.min(view[0], bench.duration)), Math.min(bench.duration, view[1]));
+}
+async function editAudio(op) {
+  if (editing) return;
+  const r = bench.region;
+  if (!bench.meta || !r) return toast(`Drag on the waveform to select the part to ${op === "crop" ? "keep" : "delete"}`);
+  if (op === "delete" && r[0] <= 0.001 && r[1] >= bench.duration - 0.001) return toast("That's the whole track: select only the part to delete");
+  editing = true;
+  const view = op === "delete" ? [bench.view0, bench.view1] : null;
+  try {
+    const meta = await engine.editAudio(bench.meta.id, { op, start: r[0], end: r[1], markers: bench.markers, chop_end: bench.chopEnd ?? null });
+    await reopenBench(meta, view);
+    toast(op === "crop" ? `Cropped to ${fmtT(meta.duration)}. Undo puts it back.` : `Deleted ${fmtT(r[1] - r[0])}. Undo puts it back.`, 4000);
+  } catch (e) { toast("Couldn't edit it: " + e.message, 6000); }
+  editing = false;
+}
+async function undoEdit() {
+  if (editing || !bench.meta?.undo) return;
+  editing = true;
+  const view = [bench.view0, bench.view1];
+  try {
+    const meta = await engine.undoEdit(bench.meta.id);
+    await reopenBench(meta, view);
+    toast("Undone: the audio is back as it was", 3000);
+  } catch (e) { toast("Couldn't undo: " + e.message, 6000); }
+  editing = false;
+}
+$("#t-del").onclick = () => editAudio("delete");
+$("#t-crop").onclick = () => editAudio("crop");
+$("#t-undo").onclick = () => undoEdit();
 $("#t-zoom").oninput = e => bench.zoomTo(2 ** (+e.target.value / 100));
 $("#t-pan").oninput = e => { const sp = bench.span(); const a = (bench.duration - sp) * e.target.value / 1000; bench.setView(a, a + sp); };
 $("#t-zoomreg").onclick = () => bench.zoomToRegion();

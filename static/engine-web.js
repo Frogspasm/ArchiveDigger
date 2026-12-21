@@ -396,6 +396,54 @@ async function loadMeta(pid) {
 }
 const saveMeta = meta => idb.put("projects", meta.id, { ...meta, modified: Date.now() / 1000 });
 
+/* Delete the selected part of a track (op "delete") or keep only it ("crop"); chop marks move with
+   the audio. The audio before the edit is kept under "<pid>#undo" for one Undo. */
+async function editAudio(pid, { op, start, end, markers = [], chop_end = null }) {
+  const stored = await idb.get("audio", pid);
+  if (!stored) throw new Error("audio not found");
+  const { sr, chs, n } = decodeWav(stored.wav);
+  const [a, b] = [Math.max(0, Math.round(start * sr)), Math.min(n, Math.round(end * sr))].sort((x, y) => x - y);
+  if (b - a < sr * 0.005) throw new Error("select a longer part first");
+  let out, move;
+  const A = a / sr, B = b / sr;
+  if (op === "delete") {
+    if (a === 0 && b === n) throw new Error("that's the whole track: select only the part to delete");
+    out = chs.map(c => { const o = new Float32Array(n - (b - a)); o.set(c.subarray(0, a)); o.set(c.subarray(b), a); return o; });
+    const cut = B - A;
+    move = t => t < A ? t : t > B ? t - cut : null;
+  } else if (op === "crop") {
+    out = chs.map(c => c.slice(a, b));
+    move = t => t >= A && t <= B ? t - A : null;
+  } else throw new Error("unknown edit " + op);
+  const meta = await loadMeta(pid);
+  await idb.put("audio", pid + "#undo", stored);
+  const len = out[0].length / sr;
+  meta.undo = { chop_points: [...markers], chop_end, duration: meta.duration, op };
+  meta.chop_points = markers.map(move).filter(t => t != null && t > 0 && t < len).sort((x, y) => x - y).map(t => Math.round(t * 1e5) / 1e5);
+  const ce = chop_end != null ? move(chop_end) : null;
+  meta.chop_end = ce != null ? Math.round(ce * 1e5) / 1e5 : null;
+  meta.duration = Math.round(len * 100) / 100;
+  meta.edited = true;
+  meta.rev = (meta.rev || 0) + 1;
+  delete meta.beats; delete meta.beat_bpm;   // beat positions of the old audio
+  await idb.put("audio", pid, { wav: encodeWav(out, sr), peaks: makePeaks(out), duration: len });
+  await saveMeta(meta);
+  return withUrls(meta);
+}
+async function undoEdit(pid) {
+  const meta = await loadMeta(pid), prev = await idb.get("audio", pid + "#undo");
+  if (!meta.undo || !prev) throw new Error("nothing to undo");
+  await idb.put("audio", pid, prev);
+  await idb.del("audio", pid + "#undo");
+  meta.chop_points = meta.undo.chop_points; meta.chop_end = meta.undo.chop_end;
+  if (meta.undo.duration != null) meta.duration = meta.undo.duration;
+  delete meta.undo;
+  meta.rev = (meta.rev || 0) + 1;
+  delete meta.beats; delete meta.beat_bpm;
+  await saveMeta(meta);
+  return withUrls(meta);
+}
+
 // ---- audio helpers
 function encodeWav(chs, sr = SR) {
   const n = chs[0].length, nc = chs.length, buf = new ArrayBuffer(44 + n * nc * 2), v = new DataView(buf);
@@ -519,7 +567,7 @@ async function pickTrack(item, track, onProgress) {
     ...(seg ? { source_segment: seg } : {}), ...(note ? { source_note: note } : {}),
     chops: [], stems: {}, midi: [],
   };
-  for (const k of KEEP_ON_REPICK) if (old[k] && (!Array.isArray(old[k]) || old[k].length)) meta[k] = old[k];
+  for (const k of KEEP_ON_REPICK) if (old[k] && (!Array.isArray(old[k]) || old[k].length) && !(old.edited && k.startsWith("chop_"))) meta[k] = old[k];
   navigator.storage?.persist?.().catch(() => { });  // ask the browser not to clear the library under storage pressure
   await idb.put("audio", pid, { wav: encodeWav(chs), peaks: makePeaks(chs), duration });
   await saveMeta(meta);
@@ -554,7 +602,7 @@ async function importFile(file, onProgress) {
     bpm: info.bpm, key: info.key, key_confidence: info.key_confidence, duration: Math.round(duration * 100) / 100,
     created: Date.now() / 1000, chops: [], stems: {}, midi: [],
   };
-  for (const k of KEEP_ON_REPICK) if (old[k] && (!Array.isArray(old[k]) || old[k].length)) meta[k] = old[k];
+  for (const k of KEEP_ON_REPICK) if (old[k] && (!Array.isArray(old[k]) || old[k].length) && !(old.edited && k.startsWith("chop_"))) meta[k] = old[k];
   navigator.storage?.persist?.().catch(() => { });
   await idb.put("audio", pid, { wav: encodeWav(chs), peaks: makePeaks(chs), duration });
   await saveMeta(meta);
@@ -1149,12 +1197,13 @@ return {
   async projects() { return (await idb.all("projects")).sort((a, b) => (b.modified || 0) - (a.modified || 0)); },
   project: async pid => withUrls(await loadMeta(pid)),
   async deleteProject(pid) {
-    await idb.del("audio", pid); await idb.del("projects", pid);
+    await idb.del("audio", pid); await idb.del("audio", pid + "#undo"); await idb.del("projects", pid);
     await idb.delPrefix("files", `${pid}/`);
     return { ok: true };
   },
   async peaks(pid) { const a = await idb.get("audio", pid); if (!a) throw new Error("audio not found"); return { duration: a.duration, peaks: a.peaks }; },
   async audio(pid) { const a = await idb.get("audio", pid); if (!a) throw new Error("audio not found"); return a.wav; },
+  editAudio, undoEdit,
   detect, exportChops, exportKit, exportLoop,
   folder,
 
