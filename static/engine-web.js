@@ -25,6 +25,7 @@ const COLLECTIONS = {
   unlocked: "collection:unlockedrecordings",
   lps: "(collection:album_recordings OR collection:unlockedrecordings)",
   etree: "collection:etree",
+  cratediggers: "collection:cratediggers",
   all: "(collection:78rpm OR collection:album_recordings OR collection:unlockedrecordings OR collection:audio_music OR collection:etree)",
   any: "",
 };
