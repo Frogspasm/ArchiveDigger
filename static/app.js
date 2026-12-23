@@ -590,14 +590,14 @@ const bench = {
   ctx: null, buf: null, meta: null, peaks: null, duration: 0,
   region: null, markers: [], src: null, playStart: 0, playOffset: 0, playing: false,
   playhead: 0, loopRegion: false, zoom: 1, drag: null, hitPad: -1,
-  edge: 1, follow: true, snap: false,   // edge: the region end the arrow keys nudge (0 start, 1 end); follow: scroll along while playing
+  edge: 1, follow: true, snap: false, fade: 2, wrap: false, wrapAt: null,   // edge: the region end the arrow keys nudge (0 start, 1 end); follow: scroll along while playing
 
   async open(pid) {
     this.stop();
     const meta = await engine.project(pid);
     const pk = await engine.peaks(pid);
     this.meta = meta; this.peaks = pk.peaks; this.duration = pk.duration;
-    this.region = null; this.edge = 1; this.markers = meta.chop_points ? [...meta.chop_points] : []; this.chopEnd = meta.chop_end ?? null; this.playhead = 0;
+    this.region = null; this.wrapAt = null; this.edge = 1; this.markers = meta.chop_points ? [...meta.chop_points] : []; this.chopEnd = meta.chop_end ?? null; this.playhead = 0;
     $("#bench-empty").classList.add("hidden"); $("#bench").classList.remove("hidden");
     $("#b-title").textContent = meta.track || meta.title;
     $("#b-sub").innerHTML = (meta.local ? `Your file &middot; <span class="mono">${esc(meta.source_file || meta.title)}</span>`
@@ -725,33 +725,70 @@ const bench = {
         for (const dx of [-2.5, 0.5, 3.5]) g.fillRect(hx + hw + (dx - 0.5) * dpr, H - hh + 9 * dpr, 1 * dpr, hh - 18 * dpr);
       });
     }
+    // Wrap: where the sample starts
+    if (this.region && this.wrap) {
+      const x = this.t2x(this.startPt()) * dpr, hh = 30 * dpr;
+      g.fillStyle = "#7fd1ff";
+      g.fillRect(x - dpr, 0, 2 * dpr, H);
+      g.beginPath(); g.roundRect(x, (H - hh) / 2, 14 * dpr, hh, [0, 5 * dpr, 5 * dpr, 0]); g.fill();
+      g.fillStyle = "#10202b"; g.font = `bold ${10 * dpr}px Segoe UI`; g.fillText("S", x + 4 * dpr, H / 2 + 4 * dpr);
+    }
     // playhead
     g.fillStyle = "#fff";
     g.fillRect(this.t2x(this.playhead) * dpr, 0, 1 * dpr, H);
     $("#t-pos").textContent = fmtT(this.playhead);
     updateSentUI();
-    $("#t-region").textContent = this.region ? `region ${fmtMs(this.region[0])} - ${fmtMs(this.region[1])} (${(this.region[1] - this.region[0]).toFixed(3)}s${this.meta?.bpm ? ", " + ((this.region[1] - this.region[0]) * this.meta.bpm / 60).toFixed(1) + " beats" : ""})` : "";
+    $("#t-region").textContent = this.region ? `region ${fmtMs(this.region[0])} - ${fmtMs(this.region[1])} (${(this.region[1] - this.region[0]).toFixed(3)}s${this.meta?.bpm ? ", " + ((this.region[1] - this.region[0]) * this.meta.bpm / 60).toFixed(1) + " beats" : ""})${this.startPt() > this.region[0] ? ` starts ${(this.startPt() - this.region[0]).toFixed(3)}s in` : ""}` : "";
   },
 
   // ---------- playback
-  play(from = this.playhead, to = null, loop = false) {
+  play(from = this.playhead, to = null) {
     if (!this.buf) return;
     preview.pause();
     this.stop(true);
     if (this.ctx.state === "suspended") this.ctx.resume();
     const s = this.ctx.createBufferSource();
     s.buffer = this.buf; s.connect(this.ctx.destination);
-    if (loop && to) { s.loop = true; s.loopStart = from; s.loopEnd = to; s.start(0, from); }
-    else s.start(0, from, to ? to - from : undefined);
+    s.start(0, from, to ? to - from : undefined);
+    this.run(s, this.ctx.currentTime, from, null, false);
+  },
+  // Play the region once or looped, as it will be exported: from its start point (Wrap), with the micro fades.
+  // at/when: carry on from that spot of the track at that moment (swaps the loop that's playing without a gap).
+  playRegion(loop, at = null, when = null) {
+    if (!this.buf || !this.region) return;
+    preview.pause();
+    if (this.ctx.state === "suspended") this.ctx.resume();
+    const [a, b] = this.region, p = this.startPt(), len = b - a, fade = this.fadeMs();
+    const t0 = at == null ? p : wrapLoop(at, [a, b]), into = wrapLoop(t0 - p, [0, len]);
+    const s = this.ctx.createBufferSource(), start = when ?? this.ctx.currentTime;
+    if (fade && len <= 60) { s.buffer = this.regionBuffer(a, b, p, fade); s.loop = loop; s.start(start, into); }  // (too long to copy: play it unfaded)
+    else {  // a looping source runs over the end into the front, which is just what Wrap does
+      s.buffer = this.buf; s.loop = true; s.loopStart = a; s.loopEnd = b;
+      loop ? s.start(start, t0) : s.start(start, t0, len - into);
+    }
+    s.connect(this.ctx.destination);
+    if (when != null && this.src) { try { this.src.stop(when); } catch { } } else this.stop(true);
+    this.run(s, start, t0, [a, b], loop, len - into);
+  },
+  regionBuffer(a, b, p, fadeMs) {
+    const sr = this.buf.sampleRate, i0 = Math.round(a * sr), n = Math.max(1, Math.min(this.buf.length, Math.round(b * sr)) - i0);
+    const off = Math.round((p - a) * sr) % n, out = this.ctx.createBuffer(this.buf.numberOfChannels, n, sr);
+    for (let c = 0; c < this.buf.numberOfChannels; c++)
+      out.copyToChannel(wrapFade(this.buf.getChannelData(c).subarray(i0, i0 + n), off, Math.round(sr * fadeMs / 1000)), c);
+    return out;
+  },
+  run(s, startAt, offset, span, loop, left = Infinity) {  // s is the source that's playing now: follow it with the playhead
     s.onended = () => { if (this.src === s) { this.playing = false; $("#t-play").innerHTML = "&#9654; Play"; this.hitPad = -1; this.draw(); } };
-    this.src = s; this.playing = true; this.playStart = this.ctx.currentTime; this.playOffset = from;
-    this.loopSpan = loop && to ? [from, to] : null;
+    this.src = s; this.playing = true; this.playStart = startAt; this.playOffset = offset;
+    this.loopSpan = loop ? span : null;
     $("#t-play").innerHTML = "&#9632; Stop";
     const tick = () => {
       if (!this.playing || this.src !== s) return;
-      let t = this.playOffset + (this.ctx.currentTime - this.playStart);
-      if (this.loopSpan) t = wrapLoop(t, this.loopSpan);
-      this.playhead = Math.min(t, this.duration);
+      let gone = this.ctx.currentTime - this.playStart;
+      if (!loop) gone = Math.min(gone, left - 1e-4);
+      let t = this.playOffset + gone;
+      if (span) t = wrapLoop(t, this.loopSpan || span);
+      this.playhead = Math.max(0, Math.min(t, this.duration));
       if (this.follow && !this.drag && this.zoom > 1.001 && (this.playhead > this.view1 || this.playhead < this.view0)) {
         const sp = this.span(); this.setView(this.playhead - sp * 0.05, this.playhead + sp * 0.95);
       }
@@ -759,6 +796,22 @@ const bench = {
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
+  },
+  // ---------- wrap: the sample starts at startPt() and runs over the region's end into its front
+  startPt() { return this.region && this.wrap && this.wrapAt > this.region[0] && this.wrapAt < this.region[1] ? this.wrapAt : this.region?.[0] ?? 0; },
+  fadeMs() { return this.snap ? this.fade : 0; },
+  cutOpts() { return { wrap: this.region ? this.startPt() - this.region[0] : 0, fade_ms: this.fadeMs() }; },  // for export, send and crop
+  nudgeWrap(by) {
+    if (this.drag) return;
+    this.region ||= [0, this.duration];  // nothing selected: the whole track is the sample
+    const [a, b] = this.region, len = b - a, p = this.startPt();
+    if (len < 0.02) return;
+    const from = p + by < a ? p + len : p + by >= b ? p - len : p;  // over the edge: carry on from the other side
+    let t = this.snap ? this.nextZero(from, by) : from + by;
+    if (t < a || t >= b) t = a;
+    this.wrapAt = t;
+    if (this.playing && this.loopSpan) this.playRegion(true);  // start over, to hear the new start
+    this.draw();
   },
   // ---------- snap to zero-crossing
   // Is sample i a zero-crossing (of the left+right mix)? rising: only upward ones, so a loop's end runs into its
@@ -792,6 +845,7 @@ const bench = {
     if (!this.playing || !this.loopSpan || !this.src || !this.region) return;
     const now = this.ctx.currentTime, [a, b] = this.region;
     const t = wrapLoop(this.playOffset + (now - this.playStart), this.loopSpan);
+    if (this.src.buffer !== this.buf || this.fadeMs()) { this.playRegion(true, t + 0.015, now + 0.015); return; }  // faded copy: swap it
     this.src.loopStart = a; this.src.loopEnd = b;
     this.loopSpan = [a, b]; this.playStart = now; this.playOffset = wrapLoop(t, this.loopSpan);
   },
@@ -886,6 +940,17 @@ const bench = {
 };
 
 const wrapLoop = (t, [a, b]) => { const n = b - a; return a + (((t - a) % n) + n) % n; };
+// roll one channel so it starts `off` samples in, then fade both ends and the join (same as wrap_fade in processing.py)
+function wrapFade(ch, off, fade) {
+  const n = ch.length, out = new Float32Array(n);
+  out.set(ch.subarray(off)); out.set(ch.subarray(0, off), n - off);
+  const cuts = off ? [0, n - off, n] : [0, n];
+  for (let c = 0; c + 1 < cuts.length; c++) {
+    const a = cuts[c], b = cuts[c + 1], f = Math.min(fade, Math.floor((b - a) / 4));
+    for (let k = 0; k < f; k++) { out[a + k] *= k / f; out[b - 1 - k] *= k / f; }
+  }
+  return out;
+}
 const fmtMs = t => { const ms = Math.round(t * 1000), s = ms % 60000; return `${Math.floor(ms / 60000)}:${(s / 1000).toFixed(3).padStart(6, "0")}`; };
 
 // waveform mouse + touch (pointer events cover both)
@@ -903,6 +968,12 @@ function nearEdge(x, y, touch, onlyTab = false) {
   }
   return -1;
 }
+// the Wrap start point's tab, halfway down
+const nearStart = (x, y, touch) => {
+  if (!bench.region || !bench.wrap) return false;
+  const s = touch ? 10 : 3, dx = x - bench.t2x(bench.startPt());
+  return dx >= -s && dx <= 14 + s && Math.abs(y - wave.clientHeight / 2) <= 15 + s;
+};
 // hold the middle button and move left/right to scroll the waveform
 wave.addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); });  // no browser autoscroll
 wave.addEventListener("pointerdown", e => {
@@ -915,6 +986,11 @@ wave.addEventListener("pointerdown", e => {
   if (e.button !== 0 || !bench.buf) return;
   const touch = e.pointerType !== "mouse";
   const x = e.offsetX, mi = nearMarker(x, touch ? 16 : 6);
+  if (nearStart(x, e.offsetY, touch) && !e.shiftKey) {
+    bench.drag = { start: true, x0: x, moved: false };
+    wave.setPointerCapture(e.pointerId);
+    return;
+  }
   let edge = nearEdge(x, e.offsetY, touch, true);           // a grab tab wins over everything
   if (edge < 0 && mi < 0) edge = nearEdge(x, e.offsetY, touch);  // then the edge line, if no chop marker is there
   if (edge >= 0 && !e.shiftKey) {
@@ -935,7 +1011,7 @@ wave.addEventListener("pointermove", e => {
   const d = bench.drag;
   if (!d) {  // hover cursor (mouse only)
     if (e.pointerType === "mouse" && bench.buf)
-      wave.style.cursor = nearEdge(e.offsetX, e.offsetY, false) >= 0 ? "ew-resize" : nearMarker(e.offsetX) >= 0 ? "grab" : "";
+      wave.style.cursor = nearStart(e.offsetX, e.offsetY) || nearEdge(e.offsetX, e.offsetY, false) >= 0 ? "ew-resize" : nearMarker(e.offsetX) >= 0 ? "grab" : "";
     return;
   }
   if (d.pan) {  // the waveform follows the mouse
@@ -947,12 +1023,15 @@ wave.addEventListener("pointermove", e => {
   const x = Math.max(0, Math.min(r.width, e.clientX - r.left));
   if (Math.abs(x - d.x0) > (e.pointerType === "mouse" ? 3 : 8)) { d.moved = true; clearTimeout(d.hold); }
   if (!d.moved) return;
-  if (d.edge !== undefined) {
+  if (d.start) {
+    const t = bench.snapT(bench.x2t(x)), [a, b] = bench.region;
+    bench.wrapAt = t > a && t < b ? t : t >= b ? Math.max(a, b - 0.001) : a;
+  } else if (d.edge !== undefined) {
     const t = bench.snapT(Math.max(0, Math.min(bench.duration, bench.x2t(x))));
     bench.region[d.edge] = t;
     if (bench.region[0] > bench.region[1]) { bench.region.reverse(); d.edge = bench.edge = 1 - d.edge; }  // dragged past the other edge
   } else if (d.marker !== undefined) { bench.markers[d.marker] = bench.snapT(bench.x2t(x), false); }
-  else { const a = bench.x2t(Math.min(x, d.x0)), b = bench.x2t(Math.max(x, d.x0)); bench.region = [bench.snapT(a), bench.snapT(b)]; bench.edge = 1; }
+  else { const a = bench.x2t(Math.min(x, d.x0)), b = bench.x2t(Math.max(x, d.x0)); bench.region = [bench.snapT(a), bench.snapT(b)]; bench.wrapAt = null; bench.edge = 1; }
   bench.draw();
 });
 const endDrag = e => {
@@ -960,11 +1039,15 @@ const endDrag = e => {
   if (d.pan) { wave.style.cursor = ""; return; }
   if (e.type === "pointercancel") { bench.draw(); return; }
   const r = wave.getBoundingClientRect(), x = e.clientX - r.left;
+  if (d.start) {
+    if (d.moved && bench.playing && bench.loopSpan) bench.playRegion(true);
+    bench.draw(); return;
+  }
   if (d.edge !== undefined) {
     if (!d.moved) { bench.draw(); return; }  // just a click: picks this end for the arrow keys
     if (bench.region[1] - bench.region[0] < 0.01) bench.region = null;  // squeezed to nothing
     bench.renderPads(); bench.draw();
-    if (bench.playing && bench.loopSpan && bench.region) bench.play(bench.region[0], bench.region[1], true);  // keep looping the new span
+    if (bench.playing && bench.loopSpan && bench.region) bench.playRegion(true);  // keep looping the new span
     return;
   }
   if (d.marker !== undefined) {
@@ -991,9 +1074,12 @@ wave.addEventListener("contextmenu", e => {
 window.addEventListener("resize", () => bench.resize());
 window.addEventListener("keydown", e => {
   if (!$("#view-bench").classList.contains("active") || ["INPUT", "SELECT"].includes(e.target.tagName)) return;
-  if (e.code === "Space") { e.preventDefault(); bench.playing ? bench.stop() : bench.play(bench.region?.[0] ?? bench.playhead, bench.region?.[1]); return; }
+  if (e.code === "Space") { e.preventDefault(); playStop(); return; }
   if ((e.key === "Delete" || e.key === "Backspace") && bench.region) { e.preventDefault(); editAudio("delete"); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && bench.meta?.undo) { e.preventDefault(); undoEdit(); return; }
+  if (bench.wrap && bench.buf && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    e.preventDefault(); bench.nudgeWrap((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 0.01 : 0.001)); return;
+  }
   if (bench.region && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {  // fine nudge: 1 ms, Shift 10 ms
       e.preventDefault(); bench.nudge((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 0.01 : 0.001)); return;
@@ -1004,9 +1090,10 @@ window.addEventListener("keydown", e => {
   if (i >= 0 && !e.repeat) bench.playPad(i);
 });
 
-$("#t-play").onclick = () => bench.playing ? bench.stop() : bench.play(bench.region?.[0] ?? bench.playhead, bench.region?.[1]);
-$("#t-loop").onclick = () => bench.region ? bench.play(bench.region[0], bench.region[1], true) : toast("Drag on the waveform to select a region first");
-$("#t-clear").onclick = () => { bench.region = null; bench.draw(); };
+const playStop = () => bench.playing ? bench.stop() : bench.region ? bench.playRegion(false) : bench.play();
+$("#t-play").onclick = playStop;
+$("#t-loop").onclick = () => bench.region ? bench.playRegion(true) : toast("Drag on the waveform to select a region first");
+$("#t-clear").onclick = () => { bench.region = null; bench.wrapAt = null; bench.draw(); };
 
 /* ---- Delete or crop the selected part of the loaded audio (one-step Undo). The view stays where it was. */
 let editing = false;
@@ -1022,7 +1109,7 @@ async function editAudio(op) {
   editing = true;
   const view = op === "delete" ? [bench.view0, bench.view1] : null;
   try {
-    const meta = await engine.editAudio(bench.meta.id, { op, start: r[0], end: r[1], markers: bench.markers, chop_end: bench.chopEnd ?? null });
+    const meta = await engine.editAudio(bench.meta.id, { op, start: r[0], end: r[1], markers: bench.markers, chop_end: bench.chopEnd ?? null, ...(op === "crop" ? bench.cutOpts() : {}) });
     await reopenBench(meta, view);
     toast(op === "crop" ? `Cropped to ${fmtT(meta.duration)}. Undo puts it back.` : `Deleted ${fmtT(r[1] - r[0])}. Undo puts it back.`, 4000);
   } catch (e) { toast("Couldn't edit it: " + e.message, 6000); }
@@ -1046,16 +1133,31 @@ $("#t-zoom").oninput = e => bench.zoomTo(2 ** (+e.target.value / 100));
 $("#t-pan").oninput = e => { const sp = bench.span(); const a = (bench.duration - sp) * e.target.value / 1000; bench.setView(a, a + sp); };
 // after a mouse/touch use, give the keyboard back to the waveform (else the arrows would move the slider)
 for (const id of ["#t-zoom", "#t-pan"]) $(id).addEventListener("pointerup", e => { const el = e.currentTarget; setTimeout(() => el.blur()); });
-for (const id of ["#t-follow", "#t-tapchop", "#t-snap"]) $(id).addEventListener("click", e => { if (e.detail) e.currentTarget.blur(); });
+for (const id of ["#t-follow", "#t-tapchop", "#t-snap", "#t-wrap"]) $(id).addEventListener("click", e => { if (e.detail) e.currentTarget.blur(); });
 try { bench.follow = localStorage.getItem("cd.follow") !== "0"; } catch { }
 $("#t-follow").checked = bench.follow;
 $("#t-follow").onchange = e => { bench.follow = e.target.checked; try { localStorage.setItem("cd.follow", bench.follow ? "1" : "0"); } catch { } };
 try { bench.snap = localStorage.getItem("cd.snap") === "1"; } catch { }
 $("#t-snap").checked = bench.snap;
+try { const f = localStorage.getItem("cd.fade"); if ([...$("#t-fade").options].some(o => o.value === f)) $("#t-fade").value = f; } catch { }
+bench.fade = +$("#t-fade").value;
+$("#t-fade-l").classList.toggle("hidden", !bench.snap);
+$("#t-fade").onchange = e => {
+  bench.fade = +e.target.value; e.target.blur();
+  try { localStorage.setItem("cd.fade", e.target.value); } catch { }
+  bench.retimeLoop();
+};
+$("#t-wrap").checked = false;
+$("#t-wrap").onchange = e => {
+  bench.wrap = e.target.checked; bench.wrapAt = null;
+  if (bench.wrap && bench.buf && !bench.region) bench.region = [0, bench.duration];  // the whole track is the sample
+  bench.draw();
+};
 $("#t-snap").onchange = e => {
   bench.snap = e.target.checked;
+  $("#t-fade-l").classList.toggle("hidden", !bench.snap);
   try { localStorage.setItem("cd.snap", bench.snap ? "1" : "0"); } catch { }
-  if (!bench.snap || !bench.buf) return;
+  if (!bench.snap || !bench.buf) { bench.retimeLoop(); return; }
   if (bench.region) {  // line up what's already there
     const [a, b] = bench.region.map(t => bench.toZero(t));
     if (b > a) { bench.region = [a, b]; bench.retimeLoop(); }
@@ -1139,7 +1241,7 @@ const SEND_BTNS = { selection: "#c-send-sel", full: "#c-send-all", mp3: "#c-send
 const sameNum = (a, b) => Math.abs(a - b) < 0.005;
 function sentMatch(kind) {
   const sent = (bench.meta?.sent || []).filter(s => s.kind === kind);
-  if (kind === "selection") return bench.region ? sent.filter(s => sameNum(s.start, bench.region[0]) && sameNum(s.end, bench.region[1])).pop() : null;
+  if (kind === "selection") return bench.region ? sent.filter(s => sameNum(s.start, bench.region[0]) && sameNum(s.end, bench.region[1]) && Math.abs((s.wrap || 0) - bench.cutOpts().wrap) < 0.0005).pop() : null;
   if (kind === "kit") return sent.filter(s => s.points?.length === bench.markers.length && s.points.every((p, i) => sameNum(p, bench.markers[i]))).pop();
   return sent.pop();
 }
@@ -1182,13 +1284,13 @@ $("#c-send-kit").onclick = () => {
 };
 $("#c-send-sel").onclick = () => {
   if (!bench.region) return toast("Select a region first (drag on the waveform)");
-  sendToMpc("selection", "Sending…", () => ({ start: bench.region[0], end: bench.region[1] }));
+  sendToMpc("selection", "Sending…", () => ({ start: bench.region[0], end: bench.region[1], ...bench.cutOpts() }));
 };
 $("#c-send-all").onclick = () => sendToMpc("full", "Sending whole file…");
 $("#c-send-mp3").onclick = () => sendToMpc("mp3", "Sending MP3…");
 $("#c-loop").onclick = async () => {
   if (!bench.region) return toast("Select a region first");
-  const r = await engine.exportLoop(bench.meta.id, bench.region[0], bench.region[1]);
+  const r = await engine.exportLoop(bench.meta.id, bench.region[0], bench.region[1], bench.cutOpts());
   $("#c-out").insertAdjacentHTML("beforeend", `<div>Loop: <a href="${esc(r.url)}" download="${esc(r.name)}">${esc(r.name)}</a>${savedTo(r)}</div>`);
 };
 

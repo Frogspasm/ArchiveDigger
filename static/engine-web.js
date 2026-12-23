@@ -399,7 +399,20 @@ const saveMeta = meta => idb.put("projects", meta.id, { ...meta, modified: Date.
 
 /* Delete the selected part of a track (op "delete") or keep only it ("crop"); chop marks move with
    the audio. The audio before the edit is kept under "<pid>#undo" for one Undo. */
-async function editAudio(pid, { op, start, end, markers = [], chop_end = null }) {
+/* Roll one channel of a cut sample so it starts `off` samples in (the front goes to the back), then
+   fade both ends and the join by `fade` samples. Same as wrap_fade in the desktop's processing.py. */
+function rollFade(ch, off, fade) {
+  const n = ch.length, out = new Float32Array(n);
+  off = n ? off % n : 0;
+  out.set(ch.subarray(off)); out.set(ch.subarray(0, off), n - off);
+  const cuts = off ? [0, n - off, n] : [0, n];
+  for (let c = 0; c + 1 < cuts.length; c++) {
+    const a = cuts[c], b = cuts[c + 1], f = Math.min(fade, Math.floor((b - a) / 4));
+    for (let k = 0; k < f; k++) { out[a + k] *= k / f; out[b - 1 - k] *= k / f; }
+  }
+  return out;
+}
+async function editAudio(pid, { op, start, end, markers = [], chop_end = null, wrap = 0, fade_ms = 0 }) {
   const stored = await idb.get("audio", pid);
   if (!stored) throw new Error("audio not found");
   const { sr, chs, n } = decodeWav(stored.wav);
@@ -413,8 +426,9 @@ async function editAudio(pid, { op, start, end, markers = [], chop_end = null })
     const cut = B - A;
     move = t => t < A ? t : t > B ? t - cut : null;
   } else if (op === "crop") {
-    out = chs.map(c => c.slice(a, b));
-    move = t => t >= A && t <= B ? t - A : null;
+    const off = Math.round(wrap * sr) % (b - a), W = off / sr, len = B - A;
+    out = chs.map(c => rollFade(c.subarray(a, b), off, Math.round(sr * fade_ms / 1000)));
+    move = t => t < A || t > B ? null : W ? (t - A - W + len) % len : t - A;
   } else throw new Error("unknown edit " + op);
   const meta = await loadMeta(pid);
   await idb.put("audio", pid + "#undo", stored);
@@ -703,12 +717,12 @@ async function exportChops(pid, { points, end = null, normalize = false, prefix 
   return { files: list, zip: blobUrl(zip), zip_name: zipName, saved };
 }
 
-async function exportLoop(pid, start, end) {
+async function exportLoop(pid, start, end, { wrap = 0, fade_ms = 0 } = {}) {
   const toFolder = await folder.ready();
   const meta = await loadMeta(pid), { chs, sr, n } = await sourceData(pid);
-  const a = Math.max(0, Math.floor(start * sr)), b = Math.min(n, Math.floor(end * sr));
-  const name = `${slug(meta.track || meta.title, 24)}_loop_${start.toFixed(2)}-${end.toFixed(2)}.wav`;
-  const wav = encodeWav(chs.map(c => c.slice(a, b)), sr);
+  const a = Math.max(0, Math.round(start * sr)), b = Math.min(n, Math.round(end * sr));
+  const name = `${slug(meta.track || meta.title, 24)}_loop_${start.toFixed(2)}-${end.toFixed(2)}${wrap > 0 ? `_wrap${wrap.toFixed(3)}` : ""}.wav`;
+  const wav = encodeWav(chs.map(c => rollFade(c.subarray(a, b), Math.round(wrap * sr), Math.round(sr * fade_ms / 1000))), sr);
   const saved = toFolder ? await folder.save([pid, "loops"], [{ name, data: wav }]) : "";
   return { name, url: blobUrl(new Blob([wav], { type: "audio/wav" })), saved };
 }
