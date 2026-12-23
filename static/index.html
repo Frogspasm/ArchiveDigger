@@ -209,7 +209,7 @@
     <div class="wave-wrap">
       <canvas id="wave"></canvas>
       <input id="t-pan" class="pan" type="range" min="0" max="1000" value="0" disabled title="Scroll the zoomed view">
-      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Delete key: delete the selection &middot; Drag marker or region edge: move &middot; &larr; &rarr;: nudge the white region end 1 ms (Shift: 10 ms), click an end or press [ ] to pick it &middot; Wrap on: &larr; &rarr; roll the sample's start round &middot; Space: play/stop &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
+      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Delete key: delete the selection &middot; Drag marker or region edge: move &middot; &larr; &rarr;: nudge the white region end 1 ms (Shift: 10 ms), click an end or press [ ] to pick it &middot; Wrap on: &larr; &rarr; roll the waveform round &middot; Space: play/stop &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
     </div>
     <div class="transport">
       <button id="t-play" class="primary">&#9654; Play</button>
@@ -224,7 +224,7 @@
       <div class="spacer"></div>
       <label class="check inline" title="Region ends and chop markers land on the nearest zero-crossing, so cuts and loops don't click. The arrow keys step from one to the next."><input type="checkbox" id="t-snap"> Snap to zero</label>
       <label id="t-fade-l" class="inline hidden" title="Micro fade: a tiny fade in and out where the region is cut (loop playback, Export region as loop, Send Selection, Crop), so it can't click. Exported chops always have a 3 ms fade.">Fade<select id="t-fade"><option value="0">off</option><option value="1">1 ms</option><option value="2" selected>2 ms</option><option value="3">3 ms</option><option value="5">5 ms</option><option value="10">10 ms</option></select></label>
-      <label class="check inline" title="Roll the sample round: the arrow keys (or dragging the blue S) move where it starts, and what's cut off the front goes to the back. The length stays the same. Used by Play, Loop, Export region as loop, Send Selection and Crop."><input type="checkbox" id="t-wrap"> Wrap</label>
+      <label class="check inline" title="Roll the waveform round inside the region: the arrow keys (or dragging the blue tab) shift it, and what goes off one end comes back in at the other. The length stays the same. Crop makes it permanent. Used by Play, Loop, Export region as loop, Send Selection and Crop."><input type="checkbox" id="t-wrap"> Wrap</label>
       <label class="check inline" title="When zoomed in, scroll the waveform along with playback. Untick to keep the view where it is."><input type="checkbox" id="t-follow" checked> Follow playback</label>
       <button id="t-zoomreg" title="Zoom the waveform to the selected region">&#128269; Zoom to region</button>
       <button id="t-zoomall" title="Show the whole track">Show all</button>

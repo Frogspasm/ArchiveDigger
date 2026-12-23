@@ -657,6 +657,12 @@ const bench = {
   },
   x2t(x) { return this.view0 + x / $("#wave").clientWidth * this.span(); },
   t2x(t) { return (t - this.view0) / this.span() * $("#wave").clientWidth; },
+  // Wrap draws the region rolled round, so a moment of the track shows up somewhere else in the region.
+  // shown: where the track's time t is drawn; srcT: which time of the track is drawn at t. (Markers and playhead are track times.)
+  rolled() { return this.region ? this.startPt() - this.region[0] : 0; },
+  shown(t) { const o = this.rolled(); return o && t >= this.region[0] && t < this.region[1] ? wrapLoop(t - o, this.region) : t; },
+  srcT(t) { const o = this.rolled(); return o && t >= this.region[0] && t < this.region[1] ? wrapLoop(t + o, this.region) : t; },
+  joinT() { const o = this.rolled(); return o ? this.region[1] - o : this.region[0]; },  // where the sample's old end meets its old front
   renderWave(W, H) {
     const off = document.createElement("canvas");
     off.width = W; off.height = H;
@@ -668,8 +674,10 @@ const bench = {
       const sr = this.buf.sampleRate, len = ch[0].length;
       const s0 = this.view0 * sr, per = this.span() * sr / W;
       const step = Math.max(1, Math.floor(per / 256));
+      const off = Math.round(this.rolled() * sr), [r0, r1] = off ? this.region.map(t => Math.round(t * sr)) : [0, 0];
       for (let x = 0; x < W; x++) {
-        const a = Math.max(0, Math.floor(s0 + x * per)), b = Math.min(len, Math.max(a + 1, Math.floor(s0 + (x + 1) * per)));
+        let a = Math.max(0, Math.floor(s0 + x * per)), b = Math.min(len, Math.max(a + 1, Math.floor(s0 + (x + 1) * per)));
+        if (off && a >= r0 && a < r1) { const w = b - a; a += off; if (a >= r1) a -= r1 - r0; b = Math.min(r1, a + w); }
         let lo = 0, hi = 0;
         for (const d of ch) for (let i = a; i < b; i += step) { const v = d[i]; if (v < lo) lo = v; else if (v > hi) hi = v; }
         const top = mid - hi * mid * .95, bot = mid - lo * mid * .95;
@@ -697,11 +705,12 @@ const bench = {
       const a = this.t2x(this.region[0]) * dpr, b = this.t2x(this.region[1]) * dpr;
       g.fillRect(a, 0, b - a, H);
     }
-    if (!this.waveCache || this.waveCache.width !== W) this.waveCache = this.renderWave(W, H);
+    const roll = this.rolled() ? [...this.region, this.wrapAt].join() : "";
+    if (!this.waveCache || this.waveCache.width !== W || this.waveCache.roll !== roll) { this.waveCache = this.renderWave(W, H); this.waveCache.roll = roll; }
     g.drawImage(this.waveCache, 0, 0);
     // markers
     this.markers.forEach((m, i) => {
-      const x = this.t2x(m) * dpr;
+      const x = this.t2x(this.shown(m)) * dpr;
       if (x < -16 * dpr || x > W) return;
       g.fillStyle = i === this.hitPad ? "#fff" : css.getPropertyValue("--accent2");
       g.fillRect(x, 0, 1.5 * dpr, H);
@@ -725,18 +734,18 @@ const bench = {
         for (const dx of [-2.5, 0.5, 3.5]) g.fillRect(hx + hw + (dx - 0.5) * dpr, H - hh + 9 * dpr, 1 * dpr, hh - 18 * dpr);
       });
     }
-    // Wrap: where the sample starts
+    // Wrap: the join, where the sample's old end meets its old front (drag it to roll the waveform)
     if (this.region && this.wrap) {
-      const x = this.t2x(this.startPt()) * dpr, hh = 30 * dpr;
+      const x = this.t2x(this.joinT()) * dpr, hh = 30 * dpr;
       g.fillStyle = "#7fd1ff";
       g.fillRect(x - dpr, 0, 2 * dpr, H);
       g.beginPath(); g.roundRect(x, (H - hh) / 2, 14 * dpr, hh, [0, 5 * dpr, 5 * dpr, 0]); g.fill();
-      g.fillStyle = "#10202b"; g.font = `bold ${10 * dpr}px Segoe UI`; g.fillText("S", x + 4 * dpr, H / 2 + 4 * dpr);
+      g.fillStyle = "#10202b"; g.font = `bold ${10 * dpr}px Segoe UI`; g.fillText("\u2194", x + 2 * dpr, H / 2 + 4 * dpr);
     }
     // playhead
     g.fillStyle = "#fff";
-    g.fillRect(this.t2x(this.playhead) * dpr, 0, 1 * dpr, H);
-    $("#t-pos").textContent = fmtT(this.playhead);
+    g.fillRect(this.t2x(this.shown(this.playhead)) * dpr, 0, 1 * dpr, H);
+    $("#t-pos").textContent = fmtT(this.shown(this.playhead));
     updateSentUI();
     $("#t-region").textContent = this.region ? `region ${fmtMs(this.region[0])} - ${fmtMs(this.region[1])} (${(this.region[1] - this.region[0]).toFixed(3)}s${this.meta?.bpm ? ", " + ((this.region[1] - this.region[0]) * this.meta.bpm / 60).toFixed(1) + " beats" : ""})${this.startPt() > this.region[0] ? ` starts ${(this.startPt() - this.region[0]).toFixed(3)}s in` : ""}` : "";
   },
@@ -789,8 +798,9 @@ const bench = {
       let t = this.playOffset + gone;
       if (span) t = wrapLoop(t, this.loopSpan || span);
       this.playhead = Math.max(0, Math.min(t, this.duration));
-      if (this.follow && !this.drag && this.zoom > 1.001 && (this.playhead > this.view1 || this.playhead < this.view0)) {
-        const sp = this.span(); this.setView(this.playhead - sp * 0.05, this.playhead + sp * 0.95);
+      const at = this.shown(this.playhead);
+      if (this.follow && !this.drag && this.zoom > 1.001 && (at > this.view1 || at < this.view0)) {
+        const sp = this.span(); this.setView(at - sp * 0.05, at + sp * 0.95);
       }
       this.draw();
       requestAnimationFrame(tick);
@@ -801,8 +811,9 @@ const bench = {
   startPt() { return this.region && this.wrap && this.wrapAt > this.region[0] && this.wrapAt < this.region[1] ? this.wrapAt : this.region?.[0] ?? 0; },
   fadeMs() { return this.snap ? this.fade : 0; },
   cutOpts() { return { wrap: this.region ? this.startPt() - this.region[0] : 0, fade_ms: this.fadeMs() }; },  // for export, send and crop
-  nudgeWrap(by) {
+  nudgeWrap(right) {  // roll the waveform right (+) or left (-) by this many seconds
     if (this.drag) return;
+    const by = -right;  // the waveform moves right when the sample starts earlier
     this.region ||= [0, this.duration];  // nothing selected: the whole track is the sample
     const [a, b] = this.region, len = b - a, p = this.startPt();
     if (len < 0.02) return;
@@ -955,7 +966,7 @@ const fmtMs = t => { const ms = Math.round(t * 1000), s = ms % 60000; return `${
 
 // waveform mouse + touch (pointer events cover both)
 const wave = $("#wave");
-const nearMarker = (x, slop = 6) => bench.markers.findIndex(m => Math.abs(bench.t2x(m) - x) < slop);
+const nearMarker = (x, slop = 6) => bench.markers.findIndex(m => Math.abs(bench.t2x(bench.shown(m)) - x) < slop);
 const dropMarker = mi => { bench.markers.splice(mi, 1); bench.renderPads(); bench.draw(); };
 // region start/end handles: the tab at the bottom, or the edge line itself
 function nearEdge(x, y, touch, onlyTab = false) {
@@ -968,10 +979,10 @@ function nearEdge(x, y, touch, onlyTab = false) {
   }
   return -1;
 }
-// the Wrap start point's tab, halfway down
+// the Wrap tab, halfway down
 const nearStart = (x, y, touch) => {
   if (!bench.region || !bench.wrap) return false;
-  const s = touch ? 10 : 3, dx = x - bench.t2x(bench.startPt());
+  const s = touch ? 10 : 3, dx = x - bench.t2x(bench.joinT());
   return dx >= -s && dx <= 14 + s && Math.abs(y - wave.clientHeight / 2) <= 15 + s;
 };
 // hold the middle button and move left/right to scroll the waveform
@@ -987,7 +998,7 @@ wave.addEventListener("pointerdown", e => {
   const touch = e.pointerType !== "mouse";
   const x = e.offsetX, mi = nearMarker(x, touch ? 16 : 6);
   if (nearStart(x, e.offsetY, touch) && !e.shiftKey) {
-    bench.drag = { start: true, x0: x, moved: false };
+    bench.drag = { start: true, join: bench.joinT(), x0: x, moved: false };
     wave.setPointerCapture(e.pointerId);
     return;
   }
@@ -1024,13 +1035,13 @@ wave.addEventListener("pointermove", e => {
   if (Math.abs(x - d.x0) > (e.pointerType === "mouse" ? 3 : 8)) { d.moved = true; clearTimeout(d.hold); }
   if (!d.moved) return;
   if (d.start) {
-    const t = bench.snapT(bench.x2t(x)), [a, b] = bench.region;
-    bench.wrapAt = t > a && t < b ? t : t >= b ? Math.max(a, b - 0.001) : a;
+    const [a, b] = bench.region;  // the waveform follows the mouse, round and round
+    bench.wrapAt = bench.snapT(wrapLoop(a - (d.join - a) - (bench.x2t(x) - bench.x2t(d.x0)), [a, b]));
   } else if (d.edge !== undefined) {
     const t = bench.snapT(Math.max(0, Math.min(bench.duration, bench.x2t(x))));
     bench.region[d.edge] = t;
     if (bench.region[0] > bench.region[1]) { bench.region.reverse(); d.edge = bench.edge = 1 - d.edge; }  // dragged past the other edge
-  } else if (d.marker !== undefined) { bench.markers[d.marker] = bench.snapT(bench.x2t(x), false); }
+  } else if (d.marker !== undefined) { bench.markers[d.marker] = bench.snapT(bench.srcT(bench.x2t(x)), false); }
   else { const a = bench.x2t(Math.min(x, d.x0)), b = bench.x2t(Math.max(x, d.x0)); bench.region = [bench.snapT(a), bench.snapT(b)]; bench.wrapAt = null; bench.edge = 1; }
   bench.draw();
 });
@@ -1056,8 +1067,9 @@ const endDrag = e => {
     return;
   }
   if (!d.moved) {
-    const t = bench.x2t(x);
+    const t = bench.srcT(bench.x2t(x));
     if (d.add) { bench.markers.push(bench.snapT(t, false)); bench.markers.sort((a, b) => a - b); bench.renderPads(); bench.draw(); }
+    else if (bench.rolled() && t >= bench.region[0] && t < bench.region[1]) { bench.playhead = t; bench.playRegion(false, t); }  // to the end of the rolled sample
     else { bench.playhead = t; bench.play(t); }
   } else {
     if (bench.region && bench.region[1] <= bench.region[0]) bench.region = null;  // both ends snapped to the same spot
