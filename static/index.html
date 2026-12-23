@@ -209,7 +209,7 @@
     <div class="wave-wrap">
       <canvas id="wave"></canvas>
       <input id="t-pan" class="pan" type="range" min="0" max="1000" value="0" disabled title="Scroll the zoomed view">
-      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Delete key: delete the selection &middot; Drag marker or region edge: move &middot; &larr; &rarr;: nudge the white region end 1 ms (Shift: 10 ms), click an end or press [ ] to pick it &middot; Wrap on: &larr; &rarr; roll the waveform round &middot; Space: play/stop &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
+      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Delete key: delete the selection &middot; Drag marker or region edge: move &middot; &larr; &rarr;: nudge the white region end 1 ms (Shift: 10 ms), click an end or press [ ] to pick it &middot; Wrap on: &larr; &rarr; roll the waveform round &middot; Space: play/stop &middot; Ctrl+Z / Ctrl+Y: undo / redo &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
     </div>
     <div class="transport">
       <button id="t-play" class="primary">&#9654; Play</button>
@@ -219,7 +219,8 @@
       <button id="t-clear">Clear region</button>
       <button id="t-del" title="Delete the selected part of the audio (Delete key). Chop marks after it move up.">&#9986; Delete</button>
       <button id="t-crop" title="Crop to the selection: keep only the selected part of the audio">Crop</button>
-      <button id="t-undo" class="hidden" title="Put back the audio as it was before the last delete or crop">&#8630; Undo</button>
+      <button id="t-undo" disabled>&#8630; Undo</button>
+      <button id="t-redo" disabled>&#8631; Redo</button>
       <label class="check inline"><input type="checkbox" id="t-tapchop"> Tap adds chop</label>
       <div class="spacer"></div>
       <label class="check inline" title="Region ends and chop markers land on the nearest zero-crossing, so cuts and loops don't click. The arrow keys step from one to the next."><input type="checkbox" id="t-snap"> Snap to zero</label>

@@ -398,7 +398,57 @@ async function loadMeta(pid) {
 const saveMeta = meta => idb.put("projects", meta.id, { ...meta, modified: Date.now() / 1000 });
 
 /* Delete the selected part of a track (op "delete") or keep only it ("crop"); chop marks move with
-   the audio. The audio before the edit is kept under "<pid>#undo" for one Undo. */
+   the audio. The audio before the edit is kept for Undo and Redo as "<pid>#v<rev>". A rev
+   always means the same audio (rev_max only grows) and lower revs are older; meta.versions lists the kept
+   ones that aren't loaded. Same scheme as the desktop's processing.py. */
+const VERSIONS_MAX = 10, VERSIONS_BYTES = 600e6;
+const verKey = (pid, rev) => `${pid}#v${rev}`;
+async function versionsOf(pid, meta) {
+  if (!meta.versions) {
+    meta.versions = [];
+    const old = meta.undo, prev = old && await idb.get("audio", pid + "#undo");  // the single undo of earlier versions
+    if (prev) {
+      const rev = (meta.rev || 1) - 1;
+      await idb.put("audio", verKey(pid, rev), prev);
+      await idb.del("audio", pid + "#undo");
+      meta.made = old.op;
+      meta.versions.push({ rev, made: null, chop_points: old.chop_points, chop_end: old.chop_end, duration: old.duration, bytes: prev.wav.byteLength || prev.wav.size || 0 });
+    }
+    delete meta.undo;
+  }
+  return meta.versions;
+}
+async function shelve(pid, meta, stored, markers, chop_end) {  // keep the loaded audio as a version
+  const rev = meta.rev || 0;
+  await idb.put("audio", verKey(pid, rev), stored);
+  meta.versions.push({ rev, made: meta.made ?? null, chop_points: [...markers], chop_end, duration: meta.duration, bytes: stored.wav.byteLength || stored.wav.size || 0 });
+  meta.versions.sort((a, b) => a.rev - b.rev);
+}
+async function dropVersions(pid, meta, gone) {
+  for (const v of meta.versions.filter(gone)) await idb.del("audio", verKey(pid, v.rev));
+  meta.versions = meta.versions.filter(v => !gone(v));
+}
+async function freshAudio(pid, meta, old) {  // loaded again from the source: the edit history starts over
+  await idb.delPrefix("audio", pid + "#");
+  if (old.rev) meta.rev = meta.rev_max = Math.max(old.rev, old.rev_max || 0) + 1;
+}
+/* Undo/Redo: load another version of the audio. The one that's loaded now is kept, with its marks. */
+async function restoreAudio(pid, { rev, markers = [], chop_end = null }) {
+  const meta = await loadMeta(pid), v = (await versionsOf(pid, meta)).find(v => v.rev === rev);
+  const prev = v && await idb.get("audio", verKey(pid, rev)), cur = await idb.get("audio", pid);
+  if (!prev || !cur) throw new Error("that version of the audio isn't kept any more");
+  await shelve(pid, meta, cur, markers, chop_end);
+  await idb.put("audio", pid, prev);
+  meta.versions = meta.versions.filter(x => x.rev !== rev);
+  meta.rev_max = Math.max(meta.rev || 0, meta.rev_max || 0);
+  meta.rev = rev; meta.made = v.made ?? null;
+  meta.chop_points = v.chop_points; meta.chop_end = v.chop_end;
+  if (v.duration != null) meta.duration = v.duration;
+  delete meta.beats; delete meta.beat_bpm;
+  await saveMeta(meta);
+  await idb.del("audio", verKey(pid, rev));
+  return withUrls(meta);
+}
 /* Roll one channel of a cut sample so it starts `off` samples in (the front goes to the back), then
    fade both ends and the join by `fade` samples. Same as wrap_fade in the desktop's processing.py. */
 function rollFade(ch, off, fade) {
@@ -431,34 +481,26 @@ async function editAudio(pid, { op, start, end, markers = [], chop_end = null, w
     move = t => t < A || t > B ? null : W ? (t - A - W + len) % len : t - A;
   } else throw new Error("unknown edit " + op);
   const meta = await loadMeta(pid);
-  await idb.put("audio", pid + "#undo", stored);
+  await versionsOf(pid, meta);
+  const rev = meta.rev || 0;
+  await dropVersions(pid, meta, v => v.rev > rev);   // a new edit ends what could be redone
+  await shelve(pid, meta, stored, markers, chop_end);
+  let room = VERSIONS_BYTES;  // the newest 10, and not too much browser storage (always at least one)
+  const keep = new Set(meta.versions.slice(-VERSIONS_MAX).reverse().filter((v, i) => (room -= v.bytes || 0) >= 0 || !i).map(v => v.rev));
+  await dropVersions(pid, meta, v => !keep.has(v.rev));
   const len = out[0].length / sr;
-  meta.undo = { chop_points: [...markers], chop_end, duration: meta.duration, op };
   meta.chop_points = markers.map(move).filter(t => t != null && t > 0 && t < len).sort((x, y) => x - y).map(t => Math.round(t * 1e5) / 1e5);
   const ce = chop_end != null ? move(chop_end) : null;
   meta.chop_end = ce != null ? Math.round(ce * 1e5) / 1e5 : null;
   meta.duration = Math.round(len * 100) / 100;
   meta.edited = true;
-  meta.rev = (meta.rev || 0) + 1;
+  meta.made = op;
+  meta.rev = meta.rev_max = Math.max(rev, meta.rev_max || 0) + 1;
   delete meta.beats; delete meta.beat_bpm;   // beat positions of the old audio
   await idb.put("audio", pid, { wav: encodeWav(out, sr), peaks: makePeaks(out), duration: len });
   await saveMeta(meta);
   return withUrls(meta);
 }
-async function undoEdit(pid) {
-  const meta = await loadMeta(pid), prev = await idb.get("audio", pid + "#undo");
-  if (!meta.undo || !prev) throw new Error("nothing to undo");
-  await idb.put("audio", pid, prev);
-  await idb.del("audio", pid + "#undo");
-  meta.chop_points = meta.undo.chop_points; meta.chop_end = meta.undo.chop_end;
-  if (meta.undo.duration != null) meta.duration = meta.undo.duration;
-  delete meta.undo;
-  meta.rev = (meta.rev || 0) + 1;
-  delete meta.beats; delete meta.beat_bpm;
-  await saveMeta(meta);
-  return withUrls(meta);
-}
-
 // ---- audio helpers
 function encodeWav(chs, sr = SR) {
   const n = chs[0].length, nc = chs.length, buf = new ArrayBuffer(44 + n * nc * 2), v = new DataView(buf);
@@ -584,6 +626,7 @@ async function pickTrack(item, track, onProgress) {
   };
   for (const k of KEEP_ON_REPICK) if (old[k] && (!Array.isArray(old[k]) || old[k].length) && !(old.edited && k.startsWith("chop_"))) meta[k] = old[k];
   navigator.storage?.persist?.().catch(() => { });  // ask the browser not to clear the library under storage pressure
+  await freshAudio(pid, meta, old);
   await idb.put("audio", pid, { wav: encodeWav(chs), peaks: makePeaks(chs), duration });
   await saveMeta(meta);
   step(1, "ready");
@@ -619,6 +662,7 @@ async function importFile(file, onProgress) {
   };
   for (const k of KEEP_ON_REPICK) if (old[k] && (!Array.isArray(old[k]) || old[k].length) && !(old.edited && k.startsWith("chop_"))) meta[k] = old[k];
   navigator.storage?.persist?.().catch(() => { });
+  await freshAudio(pid, meta, old);
   await idb.put("audio", pid, { wav: encodeWav(chs), peaks: makePeaks(chs), duration });
   await saveMeta(meta);
   step(1, "ready");
@@ -1212,13 +1256,13 @@ return {
   async projects() { return (await idb.all("projects")).sort((a, b) => (b.modified || 0) - (a.modified || 0)); },
   project: async pid => withUrls(await loadMeta(pid)),
   async deleteProject(pid) {
-    await idb.del("audio", pid); await idb.del("audio", pid + "#undo"); await idb.del("projects", pid);
+    await idb.del("audio", pid); await idb.delPrefix("audio", pid + "#"); await idb.del("projects", pid);
     await idb.delPrefix("files", `${pid}/`);
     return { ok: true };
   },
   async peaks(pid) { const a = await idb.get("audio", pid); if (!a) throw new Error("audio not found"); return { duration: a.duration, peaks: a.peaks }; },
   async audio(pid) { const a = await idb.get("audio", pid); if (!a) throw new Error("audio not found"); return a.wav; },
-  editAudio, undoEdit,
+  editAudio, restoreAudio,
   detect, exportChops, exportKit, exportLoop,
   folder,
 

@@ -592,7 +592,7 @@ const bench = {
   playhead: 0, loopRegion: false, zoom: 1, drag: null, hitPad: -1,
   edge: 1, follow: true, snap: false, fade: 2, wrap: false, wrapAt: null,   // edge: the region end the arrow keys nudge (0 start, 1 end); follow: scroll along while playing
 
-  async open(pid) {
+  async open(pid, keepHistory = false) {
     this.stop();
     const meta = await engine.project(pid);
     const pk = await engine.peaks(pid);
@@ -609,13 +609,13 @@ const bench = {
       <span class="badge">${fmtT(meta.duration)}</span>
       ${meta.local ? `<span class="badge">your file</span>` : meta.license ? `<span class="badge lic">${esc(meta.license)}</span>` : `<span class="badge nolic">rights unclear</span>`}`;
     this.ctx ||= new AudioContext();
-    $("#t-undo").classList.toggle("hidden", !meta.undo);
     const ab = await engine.audio(pid);
     this.buf = await this.ctx.decodeAudioData(ab);
     this.renderOutputs();
     this.resize();
     this.showAll();
     this.renderPads();
+    if (!keepHistory) hist.reset(meta);
   },
 
   // ---------- drawing (view window [view0, view1] seconds; waveform cached offscreen)
@@ -967,7 +967,75 @@ const fmtMs = t => { const ms = Math.round(t * 1000), s = ms % 60000; return `${
 // waveform mouse + touch (pointer events cover both)
 const wave = $("#wave");
 const nearMarker = (x, slop = 6) => bench.markers.findIndex(m => Math.abs(bench.t2x(bench.shown(m)) - x) < slop);
-const dropMarker = mi => { bench.markers.splice(mi, 1); bench.renderPads(); bench.draw(); };
+const dropMarker = mi => { bench.markers.splice(mi, 1); bench.renderPads(); bench.draw(); hist.commit("remove chop"); };
+
+/* ---- Undo / Redo for everything on the Workbench: region, chop markers, Wrap, and delete/crop of the audio.
+   Each action ends with hist.commit(label), which saves how things were before it (if anything changed).
+   Older audio is kept by the engine under its rev number (meta.versions). */
+const hist = {
+  undo: [], redo: [], now: null, label: "", at: 0,
+  snap() {
+    const b = bench;
+    return { region: b.region && [...b.region], markers: [...b.markers], chopEnd: b.chopEnd ?? null, wrap: b.wrap,
+      wrapAt: b.rolled() ? b.wrapAt : null, rev: b.meta?.rev || 0, edge: b.edge, view: [b.view0, b.view1] };
+  },
+  key: ({ edge, view, ...s }) => JSON.stringify(s),   // what counts as a change
+  reset(meta) {  // a track was opened: earlier deletes and crops can still be undone
+    const cur = meta.rev || 0, name = op => op === "crop" ? "crop" : "delete audio";
+    const vs = meta.versions || (meta.undo ? [{ rev: cur - 1, ...meta.undo }] : []), made = meta.made ?? meta.undo?.op;
+    const state = v => ({ region: null, markers: v.chop_points || [], chopEnd: v.chop_end ?? null, wrap: false, wrapAt: null, rev: v.rev, edge: 1, view: null });
+    const older = vs.filter(v => v.rev < cur), newer = vs.filter(v => v.rev > cur);
+    this.undo = older.map((v, i) => ({ state: state(v), label: name(older[i + 1] ? older[i + 1].made : made) }));
+    this.redo = newer.map(v => ({ state: state(v), label: name(v.made) })).reverse();
+    this.now = this.snap(); this.label = ""; this.ui();
+  },
+  commit(label, merge = false) {  // merge: quick repeats of the same thing (held arrow key) are one step
+    if (!this.now) return;
+    const s = this.snap();
+    if (this.key(s) === this.key(this.now)) { this.now = s; return; }
+    if (!(merge && label === this.label && Date.now() - this.at < 1000)) this.undo.push({ state: this.now, label });
+    if (this.undo.length > 200) this.undo.shift();
+    this.now = s; this.redo = []; this.label = label; this.at = Date.now();
+    this.ui();
+  },
+  forget(meta) {  // audio the engine no longer keeps can't come back
+    const have = new Set([meta.rev || 0, ...(meta.versions || []).map(v => v.rev)]);
+    this.undo = this.undo.filter(e => have.has(e.state.rev)); this.ui();
+  },
+  async step(dir) {
+    if (editing || bench.drag || !bench.buf || !this.now) return;
+    this.commit("change");
+    const [from, to] = dir < 0 ? [this.undo, this.redo] : [this.redo, this.undo], e = from.at(-1);
+    if (!e) return toast(dir < 0 ? "Nothing to undo" : "Nothing to redo", 1500);
+    editing = true;
+    try {
+      const s = e.state, was = { ...this.now, view: [bench.view0, bench.view1] };
+      if (s.rev !== was.rev) {
+        const meta = await engine.restoreAudio(bench.meta.id, { rev: s.rev, markers: was.markers, chop_end: was.chopEnd });
+        await bench.open(meta.id, true);
+        if (s.view) bench.setView(...s.view);
+      }
+      from.pop(); to.push({ state: was, label: e.label });
+      this.apply(s, was);
+      toast(`${dir < 0 ? "Undid" : "Redid"}: ${e.label}`, 1500);
+    } catch (err) { toast(`Couldn't ${dir < 0 ? "undo" : "redo"}: ${err.message}`, 6000); }
+    editing = false; this.ui();
+  },
+  apply(s, was) {
+    const b = bench;
+    b.region = s.region && [...s.region]; b.markers = [...s.markers]; b.chopEnd = s.chopEnd; b.edge = s.edge;
+    b.wrap = s.wrap; b.wrapAt = s.wrapAt; $("#t-wrap").checked = s.wrap;
+    if (b.playing && b.loopSpan && String([s.region, s.wrapAt]) !== String([was.region, was.wrapAt])) b.region ? b.playRegion(true) : b.stop();
+    b.renderPads(); b.draw();
+    this.now = this.snap(); this.label = "";
+  },
+  ui() {
+    for (const [id, list, word, keys] of [["#t-undo", this.undo, "Undo", "Ctrl+Z"], ["#t-redo", this.redo, "Redo", "Ctrl+Y"]]) {
+      const b = $(id); b.disabled = !list.length;
+      b.title = list.length ? `${word}: ${list.at(-1).label} (${keys})` : `Nothing to ${word.toLowerCase()} (${keys})`;
+    }
+  },
+};
 // region start/end handles: the tab at the bottom, or the edge line itself
 function nearEdge(x, y, touch, onlyTab = false) {
   if (!bench.region) return -1;
@@ -1046,7 +1114,12 @@ wave.addEventListener("pointermove", e => {
   bench.draw();
 });
 const endDrag = e => {
-  const d = bench.drag; if (!d) return; bench.drag = null; clearTimeout(d.hold);
+  const d = bench.drag; if (!d) return;
+  finishDrag(e);
+  if (!d.pan) hist.commit(d.start ? "roll" : d.edge !== undefined ? "move region end" : d.marker !== undefined ? "move chop" : d.moved ? "select region" : "add chop");
+};
+const finishDrag = e => {
+  const d = bench.drag; bench.drag = null; clearTimeout(d.hold);
   if (d.pan) { wave.style.cursor = ""; return; }
   if (e.type === "pointercancel") { bench.draw(); return; }
   const r = wave.getBoundingClientRect(), x = e.clientX - r.left;
@@ -1088,29 +1161,31 @@ window.addEventListener("keydown", e => {
   if (!$("#view-bench").classList.contains("active") || ["INPUT", "SELECT"].includes(e.target.tagName)) return;
   if (e.code === "Space") { e.preventDefault(); playStop(); return; }
   if ((e.key === "Delete" || e.key === "Backspace") && bench.region) { e.preventDefault(); editAudio("delete"); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && bench.meta?.undo) { e.preventDefault(); undoEdit(); return; }
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && ["z", "y"].includes(e.key.toLowerCase())) {
+    e.preventDefault(); hist.step(e.key.toLowerCase() === "y" || e.shiftKey ? 1 : -1); return;
+  }
   if (bench.wrap && bench.buf && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-    e.preventDefault(); bench.nudgeWrap((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 0.01 : 0.001)); return;
+    e.preventDefault(); bench.nudgeWrap((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 0.01 : 0.001)); hist.commit("roll", true); return;
   }
   if (bench.region && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {  // fine nudge: 1 ms, Shift 10 ms
-      e.preventDefault(); bench.nudge((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 0.01 : 0.001)); return;
+      e.preventDefault(); bench.nudge((e.key === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 0.01 : 0.001)); hist.commit(bench.edge ? "nudge region end" : "nudge region start", true); return;
     }
     if (e.key === "[" || e.key === "]") { e.preventDefault(); bench.pickEdge(e.key === "]" ? 1 : 0); return; }
   }
   const i = "1234qwerasdfzxcv".indexOf(e.key.toLowerCase());
-  if (i >= 0 && !e.repeat) bench.playPad(i);
+  if (i >= 0 && !e.repeat && !e.ctrlKey && !e.metaKey) bench.playPad(i);
 });
 
 const playStop = () => bench.playing ? bench.stop() : bench.region ? bench.playRegion(false) : bench.play();
 $("#t-play").onclick = playStop;
 $("#t-loop").onclick = () => bench.region ? bench.playRegion(true) : toast("Drag on the waveform to select a region first");
-$("#t-clear").onclick = () => { bench.region = null; bench.wrapAt = null; bench.draw(); };
+$("#t-clear").onclick = () => { bench.region = null; bench.wrapAt = null; bench.draw(); hist.commit("clear region"); };
 
-/* ---- Delete or crop the selected part of the loaded audio (one-step Undo). The view stays where it was. */
+/* ---- Delete or crop the selected part of the loaded audio (Undo brings it back). The view stays where it was. */
 let editing = false;
 async function reopenBench(meta, view) {
-  await bench.open(meta.id);
+  await bench.open(meta.id, true);
   if (view) bench.setView(Math.max(0, Math.min(view[0], bench.duration)), Math.min(bench.duration, view[1]));
 }
 async function editAudio(op) {
@@ -1120,27 +1195,19 @@ async function editAudio(op) {
   if (op === "delete" && r[0] <= 0.001 && r[1] >= bench.duration - 0.001) return toast("That's the whole track: select only the part to delete");
   editing = true;
   const view = op === "delete" ? [bench.view0, bench.view1] : null;
+  hist.commit("change"); hist.now.view = [bench.view0, bench.view1];
   try {
     const meta = await engine.editAudio(bench.meta.id, { op, start: r[0], end: r[1], markers: bench.markers, chop_end: bench.chopEnd ?? null, ...(op === "crop" ? bench.cutOpts() : {}) });
     await reopenBench(meta, view);
+    hist.commit(op === "crop" ? "crop" : "delete audio"); hist.forget(meta);
     toast(op === "crop" ? `Cropped to ${fmtT(meta.duration)}. Undo puts it back.` : `Deleted ${fmtT(r[1] - r[0])}. Undo puts it back.`, 4000);
   } catch (e) { toast("Couldn't edit it: " + e.message, 6000); }
   editing = false;
 }
-async function undoEdit() {
-  if (editing || !bench.meta?.undo) return;
-  editing = true;
-  const view = [bench.view0, bench.view1];
-  try {
-    const meta = await engine.undoEdit(bench.meta.id);
-    await reopenBench(meta, view);
-    toast("Undone: the audio is back as it was", 3000);
-  } catch (e) { toast("Couldn't undo: " + e.message, 6000); }
-  editing = false;
-}
 $("#t-del").onclick = () => editAudio("delete");
 $("#t-crop").onclick = () => editAudio("crop");
-$("#t-undo").onclick = () => undoEdit();
+$("#t-undo").onclick = () => hist.step(-1);
+$("#t-redo").onclick = () => hist.step(1);
 $("#t-zoom").oninput = e => bench.zoomTo(2 ** (+e.target.value / 100));
 $("#t-pan").oninput = e => { const sp = bench.span(); const a = (bench.duration - sp) * e.target.value / 1000; bench.setView(a, a + sp); };
 // after a mouse/touch use, give the keyboard back to the waveform (else the arrows would move the slider)
@@ -1163,7 +1230,7 @@ $("#t-wrap").checked = false;
 $("#t-wrap").onchange = e => {
   bench.wrap = e.target.checked; bench.wrapAt = null;
   if (bench.wrap && bench.buf && !bench.region) bench.region = [0, bench.duration];  // the whole track is the sample
-  bench.draw();
+  bench.draw(); hist.commit(bench.wrap ? "turn Wrap on" : "turn Wrap off");
 };
 $("#t-snap").onchange = e => {
   bench.snap = e.target.checked;
@@ -1174,7 +1241,7 @@ $("#t-snap").onchange = e => {
     const [a, b] = bench.region.map(t => bench.toZero(t));
     if (b > a) { bench.region = [a, b]; bench.retimeLoop(); }
   }
-  bench.snapMarkers(); bench.renderPads(); bench.draw();
+  bench.snapMarkers(); bench.renderPads(); bench.draw(); hist.commit("snap to zero");
 };
 $("#t-zoomreg").onclick = () => bench.zoomToRegion();
 $("#t-zoomall").onclick = () => bench.showAll();
@@ -1210,12 +1277,12 @@ $("#c-detect").onclick = async () => {
       mode: $("#c-mode").value, sensitivity: +$("#c-sens").value, max_slices: n, count: n,
       beats_per_slice: +$("#c-bps").value, start: bench.region?.[0] ?? null, end: bench.region?.[1] ?? null,
     });
-    bench.markers = r.points; bench.chopEnd = r.end; bench.snapMarkers(); bench.renderPads(); bench.draw();
+    bench.markers = r.points; bench.chopEnd = r.end; bench.snapMarkers(); bench.renderPads(); bench.draw(); hist.commit("detect chops");
     toast(`${r.points.length} chop points`);
   } catch (e) { toast("Detect failed: " + e.message); }
   btn.disabled = false;
 };
-$("#c-clear").onclick = () => { bench.markers = []; bench.chopEnd = null; bench.renderPads(); bench.draw(); };
+$("#c-clear").onclick = () => { bench.markers = []; bench.chopEnd = null; bench.renderPads(); bench.draw(); hist.commit("clear chops"); };
 $("#c-export").onclick = async () => {
   if (!bench.markers.length) return toast("No chop points yet - Detect or Shift+click the waveform");
   try {
