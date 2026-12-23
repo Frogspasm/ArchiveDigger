@@ -209,7 +209,7 @@
     <div class="wave-wrap">
       <canvas id="wave"></canvas>
       <input id="t-pan" class="pan" type="range" min="0" max="1000" value="0" disabled title="Scroll the zoomed view">
-      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Delete key: delete the selection &middot; Drag marker or region edge: move &middot; Space: play/stop &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
+      <div class="wave-help muted small"><span class="pc-help">Click: seek/play &middot; Drag: select region &middot; Shift+click: add chop &middot; Right-click marker: remove &middot; Delete key: delete the selection &middot; Drag marker or region edge: move &middot; &larr; &rarr;: nudge the white region end 1 ms (Shift: 10 ms), click an end or press [ ] to pick it &middot; Space: play/stop &middot; Wheel: zoom &middot; Hold middle button + move: scroll</span><span class="touch-help">Tap: seek/play &middot; Drag: select region &middot; Drag marker or region edge: move &middot; Hold marker: remove &middot; Tick "Tap adds chop" to place chops</span></div>
     </div>
     <div class="transport">
       <button id="t-play" class="primary">&#9654; Play</button>
@@ -222,6 +222,7 @@
       <button id="t-undo" class="hidden" title="Put back the audio as it was before the last delete or crop">&#8630; Undo</button>
       <label class="check inline"><input type="checkbox" id="t-tapchop"> Tap adds chop</label>
       <div class="spacer"></div>
+      <label class="check inline" title="When zoomed in, scroll the waveform along with playback. Untick to keep the view where it is."><input type="checkbox" id="t-follow" checked> Follow playback</label>
       <button id="t-zoomreg" title="Zoom the waveform to the selected region">&#128269; Zoom to region</button>
       <button id="t-zoomall" title="Show the whole track">Show all</button>
       <label class="inline">Zoom<input id="t-zoom" type="range" min="0" max="1200" value="0"></label>
