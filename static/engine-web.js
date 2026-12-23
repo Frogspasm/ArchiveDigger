@@ -668,7 +668,7 @@ const blobUrl = (blob) => { const u = URL.createObjectURL(blob); blobUrls.push(u
 
 function cutChops(src, meta, points, end, normalize, prefix = "", fadeMs = 3) {
   const { chs, sr, n } = src, dur = n / sr;
-  const pts = [...new Set(points.map(p => Math.round(+p * 1e4) / 1e4))].filter(p => p >= 0 && p < dur).sort((a, b) => a - b);
+  const pts = [...new Set(points.map(p => Math.round(+p * 1e6) / 1e6))].filter(p => p >= 0 && p < dur).sort((a, b) => a - b);
   const stop = end ? Math.min(end, dur) : dur;
   const base = prefix || slug(meta.track || meta.title, 24), fade = Math.floor(sr * fadeMs / 1000), files = [];
   pts.forEach((t0, i) => {

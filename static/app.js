@@ -590,7 +590,7 @@ const bench = {
   ctx: null, buf: null, meta: null, peaks: null, duration: 0,
   region: null, markers: [], src: null, playStart: 0, playOffset: 0, playing: false,
   playhead: 0, loopRegion: false, zoom: 1, drag: null, hitPad: -1,
-  edge: 1, follow: true,   // edge: the region end the arrow keys nudge (0 start, 1 end); follow: scroll along while playing
+  edge: 1, follow: true, snap: false,   // edge: the region end the arrow keys nudge (0 start, 1 end); follow: scroll along while playing
 
   async open(pid) {
     this.stop();
@@ -760,6 +760,33 @@ const bench = {
     };
     requestAnimationFrame(tick);
   },
+  // ---------- snap to zero-crossing
+  // Is sample i a zero-crossing (of the left+right mix)? rising: only upward ones, so a loop's end runs into its
+  // start in the same direction. Digital silence counts.
+  isZero(i, rising) {
+    const L = this.buf.getChannelData(0), R = this.buf.numberOfChannels > 1 ? this.buf.getChannelData(1) : L;
+    const a = L[i - 1] + R[i - 1], b = L[i] + R[i], q = 6e-5;
+    return (Math.abs(a) < q && Math.abs(b) < q) || (a < 0 && b >= 0) || (!rising && a > 0 && b <= 0);
+  },
+  // nearest zero-crossing to t, or t itself if there's none close by
+  toZero(t, rising = true, reach = rising ? 0.02 : 0.01) {
+    if (!this.buf) return t;
+    const sr = this.buf.sampleRate, n = this.buf.length, c = Math.round(t * sr), max = Math.round(reach * sr);
+    if (c <= 0 || c >= n) return t;  // the very start and end of the track stay put
+    for (let k = 0; k <= max; k++) {
+      if (c - k > 0 && this.isZero(c - k, rising)) return (c - k) / sr;
+      if (c + k < n && this.isZero(c + k, rising)) return (c + k) / sr;
+    }
+    return t;
+  },
+  // first zero-crossing at least |by| away from t in that direction (for the arrow keys), or t + by if there's none
+  nextZero(t, by) {
+    const sr = this.buf.sampleRate, n = this.buf.length, dir = Math.sign(by), max = Math.round(0.05 * sr);
+    for (let i = Math.round((t + by) * sr), k = 0; k <= max && i > 0 && i < n; k++, i += dir) if (this.isZero(i, true)) return i / sr;
+    return t + by;
+  },
+  snapT(t, rising = true) { return this.snap ? this.toZero(t, rising) : t; },
+  snapMarkers() { if (this.snap) this.markers = [...new Set(this.markers.map(m => this.toZero(m, false)))].sort((a, b) => a - b); },
   // move the loop points of the loop that's playing, without restarting it
   retimeLoop() {
     if (!this.playing || !this.loopSpan || !this.src || !this.region) return;
@@ -770,8 +797,9 @@ const bench = {
   },
   nudge(by) {
     if (!this.region || this.drag) return;
-    const r = this.region, gap = 0.01;
-    r[this.edge] = this.edge ? Math.min(this.duration, Math.max(r[0] + gap, r[1] + by)) : Math.max(0, Math.min(r[1] - gap, r[0] + by));
+    const r = this.region, gap = 0.01, t = this.snap ? this.nextZero(r[this.edge], by) : r[this.edge] + by;
+    if (this.snap && (this.edge ? t < r[0] + gap : t > r[1] - gap)) return;  // no room for another zero-crossing
+    r[this.edge] = this.edge ? Math.min(this.duration, Math.max(r[0] + gap, t)) : Math.max(0, Math.min(r[1] - gap, t));
     this.retimeLoop(); this.renderPads(); this.draw();
   },
   pickEdge(edge) {  // choose which end the arrow keys move, and bring it into view
@@ -920,11 +948,11 @@ wave.addEventListener("pointermove", e => {
   if (Math.abs(x - d.x0) > (e.pointerType === "mouse" ? 3 : 8)) { d.moved = true; clearTimeout(d.hold); }
   if (!d.moved) return;
   if (d.edge !== undefined) {
-    const t = Math.max(0, Math.min(bench.duration, bench.x2t(x)));
+    const t = bench.snapT(Math.max(0, Math.min(bench.duration, bench.x2t(x))));
     bench.region[d.edge] = t;
     if (bench.region[0] > bench.region[1]) { bench.region.reverse(); d.edge = bench.edge = 1 - d.edge; }  // dragged past the other edge
-  } else if (d.marker !== undefined) { bench.markers[d.marker] = bench.x2t(x); }
-  else { const a = bench.x2t(Math.min(x, d.x0)), b = bench.x2t(Math.max(x, d.x0)); bench.region = [a, b]; bench.edge = 1; }
+  } else if (d.marker !== undefined) { bench.markers[d.marker] = bench.snapT(bench.x2t(x), false); }
+  else { const a = bench.x2t(Math.min(x, d.x0)), b = bench.x2t(Math.max(x, d.x0)); bench.region = [bench.snapT(a), bench.snapT(b)]; bench.edge = 1; }
   bench.draw();
 });
 const endDrag = e => {
@@ -946,9 +974,12 @@ const endDrag = e => {
   }
   if (!d.moved) {
     const t = bench.x2t(x);
-    if (d.add) { bench.markers.push(t); bench.markers.sort((a, b) => a - b); bench.renderPads(); bench.draw(); }
+    if (d.add) { bench.markers.push(bench.snapT(t, false)); bench.markers.sort((a, b) => a - b); bench.renderPads(); bench.draw(); }
     else { bench.playhead = t; bench.play(t); }
-  } else bench.renderPads();
+  } else {
+    if (bench.region && bench.region[1] <= bench.region[0]) bench.region = null;  // both ends snapped to the same spot
+    bench.renderPads(); bench.draw();
+  }
 };
 wave.addEventListener("pointerup", endDrag);
 wave.addEventListener("pointercancel", endDrag);
@@ -1015,10 +1046,22 @@ $("#t-zoom").oninput = e => bench.zoomTo(2 ** (+e.target.value / 100));
 $("#t-pan").oninput = e => { const sp = bench.span(); const a = (bench.duration - sp) * e.target.value / 1000; bench.setView(a, a + sp); };
 // after a mouse/touch use, give the keyboard back to the waveform (else the arrows would move the slider)
 for (const id of ["#t-zoom", "#t-pan"]) $(id).addEventListener("pointerup", e => { const el = e.currentTarget; setTimeout(() => el.blur()); });
-for (const id of ["#t-follow", "#t-tapchop"]) $(id).addEventListener("click", e => { if (e.detail) e.currentTarget.blur(); });
+for (const id of ["#t-follow", "#t-tapchop", "#t-snap"]) $(id).addEventListener("click", e => { if (e.detail) e.currentTarget.blur(); });
 try { bench.follow = localStorage.getItem("cd.follow") !== "0"; } catch { }
 $("#t-follow").checked = bench.follow;
 $("#t-follow").onchange = e => { bench.follow = e.target.checked; try { localStorage.setItem("cd.follow", bench.follow ? "1" : "0"); } catch { } };
+try { bench.snap = localStorage.getItem("cd.snap") === "1"; } catch { }
+$("#t-snap").checked = bench.snap;
+$("#t-snap").onchange = e => {
+  bench.snap = e.target.checked;
+  try { localStorage.setItem("cd.snap", bench.snap ? "1" : "0"); } catch { }
+  if (!bench.snap || !bench.buf) return;
+  if (bench.region) {  // line up what's already there
+    const [a, b] = bench.region.map(t => bench.toZero(t));
+    if (b > a) { bench.region = [a, b]; bench.retimeLoop(); }
+  }
+  bench.snapMarkers(); bench.renderPads(); bench.draw();
+};
 $("#t-zoomreg").onclick = () => bench.zoomToRegion();
 $("#t-zoomall").onclick = () => bench.showAll();
 wave.addEventListener("wheel", e => {
@@ -1053,7 +1096,7 @@ $("#c-detect").onclick = async () => {
       mode: $("#c-mode").value, sensitivity: +$("#c-sens").value, max_slices: n, count: n,
       beats_per_slice: +$("#c-bps").value, start: bench.region?.[0] ?? null, end: bench.region?.[1] ?? null,
     });
-    bench.markers = r.points; bench.chopEnd = r.end; bench.renderPads(); bench.draw();
+    bench.markers = r.points; bench.chopEnd = r.end; bench.snapMarkers(); bench.renderPads(); bench.draw();
     toast(`${r.points.length} chop points`);
   } catch (e) { toast("Detect failed: " + e.message); }
   btn.disabled = false;
